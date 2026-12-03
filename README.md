@@ -1,23 +1,45 @@
 # fogar-openclaw
 
-Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos de Fogar (de momento la tele, familia `tv`) declaran al gateway de Fogar, y le pasa las llamadas al gateway. No tiene configuración ni secretos: todo llega por la conexión de operador que el gateway ya tiene con OpenClaw.
+Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos de Fogar (de momento la tele, familia `tv`) declaran al gateway de Fogar, y le pasa las llamadas al gateway. No guarda secretos: todo llega por la conexión de operador que el gateway ya tiene con OpenClaw. Su única config es el id de dispositivo del gateway (ver «Configuración»).
 
 ## Cómo funciona
 
-- El gateway llama a cuatro métodos que registra el plugin (scope `operator.write`):
+- El gateway llama a cuatro métodos que registra el plugin (scope `operator.write`, y solo desde el dispositivo `gatewayDeviceId`; cualquier otro cliente recibe `FORBIDDEN`):
   - `fogar.hello` `{}` → `{version, families}`
   - `fogar.catalog` `{tools, audiences}` → `{ok: true}`
   - `fogar.nextCall` `{waitMs}` → `{call | null}` (espera larga, como mucho 55 s)
   - `fogar.result` `{callId, ok, result? | error, code?}` → `{ok: true}`
+  - Errores: `FORBIDDEN` con `details.reason` `not_gateway` | `not_configured`; `INVALID_REQUEST` con `details.reason` `invalid_catalog` | `invalid_result` | `unknown_call`.
+- Límites: un catálogo de más de 256 herramientas o 1000 audiencias se rechaza entero (queda el anterior); como mucho 4 esperas `fogar.nextCall` abiertas (las demás contestan `{call: null}` al momento); un nombre repetido se ofrece una vez.
 - En cada turno el plugin ofrece solo las herramientas conectadas que valen para esa conversación (`household`, o `person:<id>` si la conversación es de esa persona). El gateway lo vuelve a comprobar en cada llamada.
 - Sin una espera larga del gateway en los últimos 60 s, el plugin no ofrece nada y una llamada devuelve `fogar_unavailable`. Una llamada se abandona a `timeout_s + 5` s con `timeout`.
 - Los nombres de las herramientas van en `src/families.ts` (fuente única) y en `contracts.tools` de `openclaw.plugin.json` (un test comprueba que coinciden). Una herramienta nueva es una versión nueva del plugin.
 - Trae la skill `fogar-tv` (`skills/fogar-tv/SKILL.md`).
 
+## Seguridad
+
+- El gateway de Fogar es el único cliente admitido. Con los cuatro métodos se recogen las llamadas del agente (con los argumentos de conversaciones privadas) y se contestan, así que cada petición se compara con `client.connect.device.id`, que OpenClaw verifica al conectar (sale de la clave pública del dispositivo y va firmado). Sin `gatewayDeviceId` el plugin falla cerrado: rechaza los métodos y no ofrece herramientas.
+- Los argumentos y resultados de las herramientas quedan en el transcript de OpenClaw, como los de cualquier herramienta. El plugin no los manda a ningún log.
+
+## Configuración
+
+`plugins.entries.fogar.config.gatewayDeviceId`: el id de dispositivo de OpenClaw del gateway (64 caracteres hex, SHA-256 de su clave pública Ed25519).
+
+Cómo sacarlo (cualquiera de los dos):
+
+- En OpenClaw: `openclaw devices list --json`, el `deviceId` del dispositivo que se muestra como `fogar-gateway` (su `displayName`).
+- En el gateway: el campo `device_id` de `<base>/data/openclaw-device.json`, solo ese campo (`jq -r .device_id <base>/data/openclaw-device.json`): el fichero también guarda la clave privada, no lo copies entero.
+
+```json5
+{ plugins: { entries: { fogar: { config: { gatewayDeviceId: "<64 hex>" } } } } }
+```
+
+Si el gateway pierde su identidad (fichero borrado o inservible), cambia de id o conecta sin ella, y el plugin lo rechaza hasta que se actualice este valor: `fogar-gw status` lo verá como error, no como «plugin no instalado».
+
 ## Desarrollo
 
 ```bash
-npm install
+npm ci --ignore-scripts
 npm test
 npm run build
 ```
@@ -27,8 +49,9 @@ npm run build
 En la máquina de OpenClaw (en green-house es producción: pregúntale antes a Sito).
 
 ```bash
-npm install && npm run build
+npm ci --ignore-scripts && npm run build
 openclaw plugins install /ruta/a/fogar-openclaw
+# y gatewayDeviceId en plugins.entries.fogar.config (ver «Configuración»)
 openclaw plugins inspect fogar --runtime
 ```
 
