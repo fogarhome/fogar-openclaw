@@ -6,7 +6,13 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "gatewayDeviceId": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$",
+        "description": "Id de dispositivo de OpenClaw del gateway de Fogar (SHA-256 en hex de su clave pública). Solo ese cliente puede llamar a los métodos fogar.*; sin él, el plugin no hace nada."
+      }
+    }
   },
   "activation": {
     "onStartup": true

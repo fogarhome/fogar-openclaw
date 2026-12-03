@@ -7,28 +7,44 @@ type Handler = (opts: {
   params: Record<string, unknown>;
   respond: (...a: unknown[]) => void;
   signal?: AbortSignal;
+  client: unknown;
 }) => unknown;
 
-function fakeApi() {
+/** El id de dispositivo de OpenClaw del gateway (SHA-256 en hex de su clave pública). */
+const GW = "a".repeat(64);
+const gatewayClient = (deviceId: string | null = GW) => ({
+  connect: { client: { id: "gateway-client", mode: "backend" }, device: deviceId ? { id: deviceId } : undefined },
+});
+
+function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }) {
   const methods = new Map<string, { handler: Handler; opts: Record<string, unknown> }>();
   const tools: { factory: (ctx: Record<string, unknown>) => unknown; opts: Record<string, unknown> }[] = [];
+  const services: { id: string; start: () => void; stop?: () => void }[] = [];
   const api = {
+    pluginConfig,
     registerGatewayMethod: (name: string, handler: Handler, opts: Record<string, unknown>) =>
       methods.set(name, { handler, opts }),
     registerTool: (factory: (ctx: Record<string, unknown>) => unknown, opts: Record<string, unknown>) =>
       tools.push({ factory, opts }),
+    registerService: (service: { id: string; start: () => void; stop?: () => void }) => services.push(service),
   };
   /** Llama a un método como lo haría el gateway: devuelve [ok, payload, error]. */
-  const call = async (name: string, params: Record<string, unknown>, signal?: AbortSignal) => {
+  const call = async (
+    name: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal,
+    client: unknown = gatewayClient(),
+  ) => {
     let responded: unknown[] | undefined;
     const value = await methods.get(name)!.handler({
       params,
       signal,
+      client,
       respond: (...a: unknown[]) => (responded = a),
     });
     return responded ?? [true, value];
   };
-  return { api, methods, tools, call };
+  return { api, methods, tools, services, call };
 }
 
 const catalog = {
@@ -85,6 +101,54 @@ describe("plugin fogar", () => {
     const [ok2, , error2] = await f.call("fogar.result", { callId: "x", ok: true, result: 1 });
     expect(ok2).toBe(false);
     expect(error2).toMatchObject({ code: "UNKNOWN_CALL" });
+  });
+
+  it("only the configured gateway device may call the four methods; nothing changes otherwise", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      const strangers = [
+        null,
+        {},
+        gatewayClient(null), // sin bloque de dispositivo
+        gatewayClient("b".repeat(64)), // otro dispositivo con operator.write
+        { connect: { client: { id: GW }, device: { id: "x" } } }, // client.id no vale de identidad
+      ];
+      for (const client of strangers) {
+        for (const [name, params] of [
+          ["fogar.hello", {}],
+          ["fogar.catalog", catalog],
+          ["fogar.nextCall", { waitMs: 0 }],
+          ["fogar.result", { callId: "x", ok: true }],
+        ] as const) {
+          const [ok, , error] = await f.call(name, params, undefined, client);
+          expect(ok).toBe(false);
+          expect(error).toMatchObject({ code: "FORBIDDEN", details: { reason: "not_gateway" } });
+        }
+      }
+      // ni catálogo ni espera de un extraño: el agente no ve nada
+      expect(f.tools[0].factory({ sessionKey: "agent:main:fogar-home" })).toBeNull();
+      expect(state.gatewayAlive()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("without gatewayDeviceId configured: fails closed", async () => {
+    for (const config of [{}, { gatewayDeviceId: "" }, { gatewayDeviceId: "NOT-HEX" }]) {
+      const f = fakeApi(config);
+      state = registerFogar(f.api as never);
+      const [ok, , error] = await f.call("fogar.hello", {});
+      expect(ok).toBe(false);
+      expect(error).toMatchObject({ code: "FORBIDDEN", details: { reason: "not_configured" } });
+      expect((await f.call("fogar.nextCall", { waitMs: 0 }))[0]).toBe(false);
+      // aunque el estado tuviera catálogo y espera, la factoría no ofrece nada
+      state.setCatalog(catalog);
+      void state.nextCall(55_000);
+      expect(f.tools[0].factory({ sessionKey: "agent:main:fogar-home" })).toBeNull();
+      state.close();
+    }
   });
 
   it("end to end: factory tool → nextCall → result → agent sees JSON", async () => {
