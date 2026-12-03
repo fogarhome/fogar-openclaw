@@ -83,6 +83,26 @@ describe("plugin fogar", () => {
     expect(f.tools[0].opts.names).toEqual(ALL_NAMES);
   });
 
+  it("the service stop closes the state: open calls end with fogar_unavailable", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      expect(f.services.map((s) => s.id)).toEqual(["fogar"]);
+      await f.call("fogar.catalog", catalog);
+      const poll = f.call("fogar.nextCall", { waitMs: 55_000 });
+      const [tool] = f.tools[0].factory({ sessionKey: "agent:main:fogar-home" }) as {
+        execute: (id: string, params: unknown) => Promise<{ details: unknown }>;
+      }[];
+      const running = tool.execute("tc1", {});
+      await poll;
+      f.services[0].stop!();
+      expect((await running).details).toEqual({ ok: false, error: "fogar_unavailable" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("hello says version and families", async () => {
     const f = fakeApi();
     state = registerFogar(f.api as never);

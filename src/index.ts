@@ -15,13 +15,20 @@
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
+import type {
+  AnyAgentTool,
+  OpenClawPluginApi,
+  OpenClawPluginToolContext,
+  OpenClawPluginToolFactory,
+} from "openclaw/plugin-sdk/plugin-entry";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "./families.js";
 import { FogarState, type CatalogTool } from "./state.js";
 
-type Api = Pick<OpenClawPluginApi, "registerGatewayMethod" | "registerTool" | "pluginConfig">;
+type Api = Pick<
+  OpenClawPluginApi,
+  "registerGatewayMethod" | "registerTool" | "registerService" | "pluginConfig"
+>;
 type Handler = Parameters<Api["registerGatewayMethod"]>[1];
-type ToolContext = { sessionKey?: string; agentId?: string; runId?: string };
 
 const SCOPE = { scope: "operator.write" } as const;
 const DEVICE_ID = /^[0-9a-f]{64}$/;
@@ -57,13 +64,14 @@ function invalid(reason: "invalid_catalog" | "invalid_result" | "unknown_call", 
   return { code: "INVALID_REQUEST", message, details: { reason } };
 }
 
-function makeTool(state: FogarState, spec: CatalogTool, ctx: ToolContext) {
+function makeTool(state: FogarState, spec: CatalogTool, ctx: OpenClawPluginToolContext): AnyAgentTool {
   return {
     name: spec.name,
     label: spec.name,
     description: spec.description,
-    parameters: spec.inputSchema,
-    async execute(toolCallId: string, params: unknown, signal?: AbortSignal) {
+    // El esquema llega del aparato (JSON Schema ya validado por el gateway), no de TypeBox.
+    parameters: spec.inputSchema as AnyAgentTool["parameters"],
+    async execute(toolCallId, params, signal) {
       const outcome = await state.call(
         {
           toolCallId,
@@ -104,7 +112,7 @@ export function registerFogar(api: Api): FogarState {
 
   api.registerGatewayMethod(
     "fogar.nextCall",
-    onlyGateway(deviceId, ({ params, signal }) => state.nextCall(params.waitMs, signal)),
+    onlyGateway(deviceId, ({ params, signal }) => state.nextCall(params?.waitMs, signal)),
     SCOPE,
   );
 
@@ -125,14 +133,16 @@ export function registerFogar(api: Api): FogarState {
     SCOPE,
   );
 
-  api.registerTool(
-    ((ctx: ToolContext) => {
-      if (deviceId === undefined) return null;
-      const tools = state.toolsFor(ctx.sessionKey);
-      return tools.length ? tools.map((spec) => makeTool(state, spec, ctx)) : null;
-    }) as unknown as Parameters<Api["registerTool"]>[0],
-    { names: ALL_NAMES, workspaceAccess: false },
-  );
+  const factory: OpenClawPluginToolFactory = (ctx) => {
+    if (deviceId === undefined) return null;
+    const tools = state.toolsFor(ctx.sessionKey);
+    return tools.length ? tools.map((spec) => makeTool(state, spec, ctx)) : null;
+  };
+  api.registerTool(factory, { names: ALL_NAMES, workspaceAccess: false });
+
+  // Al parar o recargar el plugin: suelta las esperas y cierra las llamadas abiertas. El estado
+  // sigue usable si OpenClaw vuelve a arrancar el servicio (rollback): start no hace nada.
+  api.registerService({ id: "fogar", start() {}, stop: () => state.close() });
 
   return state;
 }
