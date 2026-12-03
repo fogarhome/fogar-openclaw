@@ -92,15 +92,18 @@ describe("plugin fogar", () => {
     ]);
   });
 
-  it("bad catalog and bad result answer with a stable error code", async () => {
+  it("bad catalog and bad result answer with an SDK error code and a stable reason", async () => {
     const f = fakeApi();
     state = registerFogar(f.api as never);
     const [ok, , error] = await f.call("fogar.catalog", { tools: "nope" });
     expect(ok).toBe(false);
-    expect(error).toMatchObject({ code: "INVALID_PARAMS" });
+    expect(error).toMatchObject({ code: "INVALID_REQUEST", details: { reason: "invalid_catalog" } });
     const [ok2, , error2] = await f.call("fogar.result", { callId: "x", ok: true, result: 1 });
     expect(ok2).toBe(false);
-    expect(error2).toMatchObject({ code: "UNKNOWN_CALL" });
+    expect(error2).toMatchObject({ code: "INVALID_REQUEST", details: { reason: "unknown_call" } });
+    const [ok3, , error3] = await f.call("fogar.result", { callId: 1, ok: true });
+    expect(ok3).toBe(false);
+    expect(error3).toMatchObject({ code: "INVALID_REQUEST", details: { reason: "invalid_result" } });
   });
 
   it("only the configured gateway device may call the four methods; nothing changes otherwise", async () => {

@@ -47,8 +47,14 @@ function onlyGateway(deviceId: string | undefined, handler: Handler): Handler {
   };
 }
 
-function invalid(message: string) {
-  return { code: "INVALID_PARAMS", message };
+/**
+ * Un error de petición con un código de `ErrorCodes` del SDK y un motivo estable en
+ * `details.reason`. Solo `INVALID_REQUEST` encaja aquí (los demás significan permiso, emparejado
+ * o servicio caído), y es seguro: el gateway solo lee `INVALID_REQUEST` como «plugin ausente»
+ * en `fogar.hello` y `fogar.nextCall`, y ninguno de los dos lo devuelve nunca por esta vía.
+ */
+function invalid(reason: "invalid_catalog" | "invalid_result" | "unknown_call", message: string) {
+  return { code: "INVALID_REQUEST", message, details: { reason } };
 }
 
 function makeTool(state: FogarState, spec: CatalogTool, ctx: ToolContext) {
@@ -90,7 +96,7 @@ export function registerFogar(api: Api): FogarState {
     "fogar.catalog",
     onlyGateway(deviceId, ({ params, respond }) => {
       if (state.setCatalog(params)) return { ok: true };
-      respond(false, undefined, invalid("catálogo mal formado"));
+      respond(false, undefined, invalid("invalid_catalog", "catálogo mal formado"));
       return undefined;
     }),
     SCOPE,
@@ -111,8 +117,8 @@ export function registerFogar(api: Api): FogarState {
         false,
         undefined,
         r === "unknown"
-          ? { code: "UNKNOWN_CALL", message: "llamada desconocida o ya cerrada" }
-          : invalid("resultado mal formado"),
+          ? invalid("unknown_call", "llamada desconocida o ya cerrada")
+          : invalid("invalid_result", "resultado mal formado"),
       );
       return undefined;
     }),
