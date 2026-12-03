@@ -322,6 +322,40 @@ describe("FogarState", () => {
     expect((await state.nextCall(0)).call).toBeNull();
   });
 
+  it("abort of a call already delivered: a late result is unknown", async () => {
+    const poll = openPoll(state);
+    const ctl = new AbortController();
+    const pending = state.call(req(), 20, ctl.signal);
+    const id = (await poll).call!.callId;
+    ctl.abort();
+    await expect(pending).rejects.toThrow();
+    expect(state.result({ callId: id, ok: true, result: 1 })).toBe("unknown");
+  });
+
+  it("two open polls get two calls, in order", async () => {
+    const first = openPoll(state);
+    const second = openPoll(state);
+    void state.call(req("tv_state"), 20);
+    void state.call(req("tv_toast"), 20);
+    expect((await first).call?.tool).toBe("tv_state");
+    expect((await second).call?.tool).toBe("tv_toast");
+    expect(state.queued()).toBe(0);
+  });
+
+  it("a rejected catalog leaves the audiences as they were", () => {
+    state.setCatalog(catalog);
+    void openPoll(state);
+    // forma válida de audiencias que daría acceso a otra conversación, pero una herramienta mala
+    expect(
+      state.setCatalog({
+        tools: [tool("tv_state", { timeout_s: 0 })],
+        audiences: { "agent:main:telegram": "household" },
+      }),
+    ).toBe(false);
+    expect(state.toolsFor("agent:main:telegram")).toEqual([]);
+    expect(state.toolsFor("agent:main:fogar-u1").map((t) => t.name)).toContain("tv_netflix");
+  });
+
   it("an already aborted signal never queues", async () => {
     void openPoll(state);
     const ctl = new AbortController();
