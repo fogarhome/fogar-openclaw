@@ -1,5 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FogarState, MAX_WAIT_MS, OFFLINE_AFTER_MS } from "../src/state.js";
+import {
+  FogarState,
+  MAX_AUDIENCES,
+  MAX_TOOLS,
+  MAX_WAITERS,
+  MAX_WAIT_MS,
+  OFFLINE_AFTER_MS,
+} from "../src/state.js";
 
 const tool = (name: string, extra: Record<string, unknown> = {}) => ({
   name,
@@ -117,6 +124,51 @@ describe("FogarState", () => {
       expect(state.setCatalog(bad)).toBe(false);
     }
     expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+  });
+
+  it("rejects a whole catalog over the limits (tools, audiences)", () => {
+    state.setCatalog(catalog);
+    void openPoll(state);
+    const many = Array.from({ length: MAX_TOOLS + 1 }, () => tool("tv_state"));
+    expect(state.setCatalog({ tools: many, audiences: {} })).toBe(false);
+    const audiences = Object.fromEntries(
+      Array.from({ length: MAX_AUDIENCES + 1 }, (_, i) => [`agent:main:s${i}`, "household"]),
+    );
+    expect(state.setCatalog({ tools: [], audiences })).toBe(false);
+    expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+    // en el límite exacto vale
+    expect(state.setCatalog({ tools: many.slice(1), audiences: {} })).toBe(true);
+  });
+
+  it("duplicate names are offered once (the first that applies)", () => {
+    expect(
+      state.setCatalog({
+        tools: [
+          tool("tv_state", { visibility: "person:u1", description: "suya" }),
+          tool("tv_state", { description: "hogar" }),
+          tool("tv_state", { description: "otra" }),
+        ],
+        audiences: catalog.audiences,
+      }),
+    ).toBe(true);
+    void openPoll(state);
+    expect(state.toolsFor("agent:main:fogar-home").map((t) => t.description)).toEqual(["hogar"]);
+    expect(state.toolsFor("agent:main:fogar-u1").map((t) => t.description)).toEqual(["suya"]);
+  });
+
+  it("at most MAX_WAITERS long polls wait; the rest answer at once with no call", async () => {
+    const open = Array.from({ length: MAX_WAITERS }, () => openPoll(state));
+    let extraDone = false;
+    const extra = openPoll(state).then((r) => ((extraDone = true), r));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(extraDone).toBe(true);
+    expect(await extra).toEqual({ call: null });
+    // las que esperan siguen recibiendo llamadas
+    const pending = state.call(req(), 20);
+    const { call } = await open[0];
+    expect(call?.tool).toBe("tv_state");
+    state.result({ callId: call!.callId, ok: true, result: 1 });
+    expect(await pending).toEqual({ ok: true, result: 1 });
   });
 
   it("nextCall caps waitMs at 55 s", async () => {

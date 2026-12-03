@@ -20,6 +20,12 @@ import { ALL_NAMES } from "./families.js";
 export const MAX_WAIT_MS = 55_000;
 export const OFFLINE_AFTER_MS = 60_000;
 export const ABANDON_GRACE_MS = 5_000;
+// Topes de lo que manda el gateway (él manda ≤ 64 herramientas por aparato y ≤ 200 audiencias):
+// un catálogo que se pasa se rechaza entero. El gateway abre 2 esperas; las que pasen de 4
+// contestan en el acto sin llamada, para que nadie acumule promesas abiertas.
+export const MAX_TOOLS = 256;
+export const MAX_AUDIENCES = 1000;
+export const MAX_WAITERS = 4;
 const MIN_TIMEOUT_S = 1;
 const MAX_TIMEOUT_S = 60;
 const CODE = /^[a-z_]{1,64}$/;
@@ -103,6 +109,9 @@ export class FogarState {
     if (!isObject(params) || !Array.isArray(params.tools) || !isObject(params.audiences)) {
       return false;
     }
+    if (params.tools.length > MAX_TOOLS) return false;
+    const entries = Object.entries(params.audiences);
+    if (entries.length > MAX_AUDIENCES) return false;
     const tools: CatalogTool[] = [];
     for (const raw of params.tools) {
       const tool = parseTool(raw);
@@ -110,7 +119,7 @@ export class FogarState {
       if (KNOWN.has(tool.name)) tools.push(tool); // uno que no conocemos no se puede ofrecer
     }
     const audiences = new Map<string, string>();
-    for (const [key, value] of Object.entries(params.audiences)) {
+    for (const [key, value] of entries) {
       if (typeof value !== "string") return false;
       audiences.set(key, value);
     }
@@ -128,7 +137,9 @@ export class FogarState {
     this.lastPollAt = Date.now();
     const next = this.queue.shift();
     if (next) return Promise.resolve({ call: next });
-    if (wait === 0 || signal?.aborted) return Promise.resolve({ call: null });
+    if (wait === 0 || signal?.aborted || this.waiters.length >= MAX_WAITERS) {
+      return Promise.resolve({ call: null });
+    }
 
     return new Promise((resolve) => {
       let done = false;
@@ -177,14 +188,19 @@ export class FogarState {
     return this.waiters.length > 0 || Date.now() - this.lastPollAt <= OFFLINE_AFTER_MS;
   }
 
-  /** Lo que ve el agente en una conversación: nada sin gateway o sin audiencia conocida. */
+  /** Lo que ve el agente en una conversación: nada sin gateway o sin audiencia conocida. Un
+   * nombre repetido se ofrece una vez (la primera que vale): OpenClaw no admite dos iguales. */
   toolsFor(sessionKey: string | undefined): CatalogTool[] {
     if (!sessionKey || !this.gatewayAlive()) return [];
     const audience = this.audiences.get(sessionKey);
     if (audience === undefined) return [];
-    return this.tools.filter(
-      (t) => t.online && (t.visibility === "household" || t.visibility === audience),
-    );
+    const seen = new Set<string>();
+    return this.tools.filter((t) => {
+      if (!t.online || (t.visibility !== "household" && t.visibility !== audience)) return false;
+      if (seen.has(t.name)) return false;
+      seen.add(t.name);
+      return true;
+    });
   }
 
   /** Encola una llamada y espera su resultado. Abandona a `timeoutS` + 5 s. Si `signal`
