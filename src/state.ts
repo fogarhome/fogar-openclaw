@@ -1,0 +1,275 @@
+/**
+ * El estado del plugin Fogar: catálogo y audiencias que manda el gateway, la cola de llamadas
+ * del agente, las esperas largas abiertas del gateway (`fogar.nextCall`) y las llamadas
+ * pendientes de `fogar.result`.
+ *
+ * Reglas:
+ * - El gateway está «vivo» si tiene una espera abierta o la tuvo hace ≤ OFFLINE_AFTER_MS. Si
+ *   una espera se corta (su `signal` aborta: cayó la conexión) y no queda otra, está perdido
+ *   en el acto. Sin gateway no se ofrecen herramientas y una llamada da `fogar_unavailable`.
+ * - Lo que queda en cola sin gateway se drena con `fogar_unavailable`; lo ya entregado acaba,
+ *   como mucho, en `timeout` (timeout_s + 5 s). Ninguna llamada queda colgada.
+ * - Cada llamada se resuelve una sola vez; un `fogar.result` de una llamada desconocida,
+ *   cerrada o vencida se rechaza.
+ * - Argumentos y resultados nunca salen de aquí a un log: este módulo no registra nada.
+ */
+
+import { randomUUID } from "node:crypto";
+import { ALL_NAMES } from "./families.js";
+
+export const MAX_WAIT_MS = 55_000;
+export const OFFLINE_AFTER_MS = 60_000;
+export const ABANDON_GRACE_MS = 5_000;
+const MIN_TIMEOUT_S = 1;
+const MAX_TIMEOUT_S = 60;
+const CODE = /^[a-z_]{1,64}$/;
+
+export interface CatalogTool {
+  name: string;
+  description: string;
+  inputSchema: Record<string, unknown>;
+  timeoutS: number;
+  online: boolean;
+  visibility: string;
+}
+
+export interface CallRequest {
+  toolCallId: string;
+  tool: string;
+  args: unknown;
+  sessionKey: string | undefined;
+  agentId: string | undefined;
+  runId: string | undefined;
+}
+
+export interface QueuedCall extends CallRequest {
+  callId: string;
+}
+
+export type CallOutcome =
+  | { ok: true; result: unknown }
+  | { ok: false; error: string; code?: string };
+
+interface Pending {
+  call: QueuedCall;
+  settle: (outcome: CallOutcome) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface Waiter {
+  deliver: (call: QueuedCall | null) => void;
+}
+
+const KNOWN = new Set(ALL_NAMES);
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+function parseTool(raw: unknown): CatalogTool | null {
+  if (!isObject(raw)) return null;
+  const { name, description, input_schema, timeout_s, online, visibility } = raw;
+  if (typeof name !== "string" || typeof description !== "string") return null;
+  if (!isObject(input_schema)) return null;
+  if (
+    typeof timeout_s !== "number" ||
+    !Number.isInteger(timeout_s) ||
+    timeout_s < MIN_TIMEOUT_S ||
+    timeout_s > MAX_TIMEOUT_S
+  ) {
+    return null;
+  }
+  if (typeof online !== "boolean" || typeof visibility !== "string") return null;
+  return { name, description, inputSchema: input_schema, timeoutS: timeout_s, online, visibility };
+}
+
+function unref(timer: ReturnType<typeof setTimeout>) {
+  (timer as { unref?: () => void }).unref?.();
+  return timer;
+}
+
+export class FogarState {
+  private tools: CatalogTool[] = [];
+  private audiences = new Map<string, string>();
+  private queue: QueuedCall[] = [];
+  private waiters: Waiter[] = [];
+  private pending = new Map<string, Pending>();
+  private lastPollAt = Number.NEGATIVE_INFINITY;
+  private offlineTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // --- lado del gateway ------------------------------------------------------------------
+
+  /** `fogar.catalog`. Valida todo; si algo no cuadra no cambia nada y devuelve false. */
+  setCatalog(params: unknown): boolean {
+    if (!isObject(params) || !Array.isArray(params.tools) || !isObject(params.audiences)) {
+      return false;
+    }
+    const tools: CatalogTool[] = [];
+    for (const raw of params.tools) {
+      const tool = parseTool(raw);
+      if (!tool) return false;
+      if (KNOWN.has(tool.name)) tools.push(tool); // uno que no conocemos no se puede ofrecer
+    }
+    const audiences = new Map<string, string>();
+    for (const [key, value] of Object.entries(params.audiences)) {
+      if (typeof value !== "string") return false;
+      audiences.set(key, value);
+    }
+    this.tools = tools;
+    this.audiences = audiences;
+    return true;
+  }
+
+  /** `fogar.nextCall`: la primera llamada de la cola, o espera hasta `waitMs` (≤ 55 s). */
+  nextCall(waitMs: unknown, signal?: AbortSignal): Promise<{ call: QueuedCall | null }> {
+    const wait =
+      typeof waitMs === "number" && Number.isFinite(waitMs)
+        ? Math.min(Math.max(waitMs, 0), MAX_WAIT_MS)
+        : MAX_WAIT_MS;
+    this.lastPollAt = Date.now();
+    const next = this.queue.shift();
+    if (next) return Promise.resolve({ call: next });
+    if (wait === 0 || signal?.aborted) return Promise.resolve({ call: null });
+
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (call: QueuedCall | null, lost = false) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.waiters = this.waiters.filter((w) => w !== waiter);
+        this.lastPollAt = Date.now();
+        if (lost && this.waiters.length === 0) this.gatewayLost();
+        else if (this.waiters.length === 0) this.armOfflineTimer();
+        resolve({ call });
+      };
+      const onAbort = () => finish(null, true);
+      const waiter: Waiter = { deliver: (call) => finish(call) };
+      const timer = unref(setTimeout(() => finish(null), wait));
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(waiter);
+    });
+  }
+
+  /** `fogar.result`. "ok" si resolvió la llamada; "unknown" si no existe o ya está cerrada;
+   * "invalid" si la forma no cuadra (no toca la llamada). */
+  result(params: unknown): "ok" | "unknown" | "invalid" {
+    if (!isObject(params) || typeof params.callId !== "string" || typeof params.ok !== "boolean") {
+      return "invalid";
+    }
+    let outcome: CallOutcome;
+    if (params.ok) {
+      outcome = { ok: true, result: params.result ?? null };
+    } else {
+      if (typeof params.error !== "string" || !CODE.test(params.error)) return "invalid";
+      outcome = { ok: false, error: params.error };
+      if (typeof params.code === "string" && CODE.test(params.code)) outcome.code = params.code;
+    }
+    const entry = this.pending.get(params.callId);
+    if (!entry) return "unknown";
+    entry.settle(outcome);
+    return "ok";
+  }
+
+  // --- lado del agente -------------------------------------------------------------------
+
+  gatewayAlive(): boolean {
+    return this.waiters.length > 0 || Date.now() - this.lastPollAt <= OFFLINE_AFTER_MS;
+  }
+
+  /** Lo que ve el agente en una conversación: nada sin gateway o sin audiencia conocida. */
+  toolsFor(sessionKey: string | undefined): CatalogTool[] {
+    if (!sessionKey || !this.gatewayAlive()) return [];
+    const audience = this.audiences.get(sessionKey);
+    if (audience === undefined) return [];
+    return this.tools.filter(
+      (t) => t.online && (t.visibility === "household" || t.visibility === audience),
+    );
+  }
+
+  /** Encola una llamada y espera su resultado. Abandona a `timeoutS` + 5 s. Si `signal`
+   * aborta, la retira de la cola y rechaza con el motivo del abort. */
+  call(request: CallRequest, timeoutS: number, signal?: AbortSignal): Promise<CallOutcome> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    if (!this.gatewayAlive()) return Promise.resolve({ ok: false, error: "fogar_unavailable" });
+
+    const call: QueuedCall = { ...request, callId: randomUUID() };
+    return new Promise<CallOutcome>((resolve, reject) => {
+      const close = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.pending.delete(call.callId);
+        this.queue = this.queue.filter((c) => c !== call);
+      };
+      const onAbort = () => {
+        close();
+        reject(signal!.reason);
+      };
+      const settle = (outcome: CallOutcome) => {
+        close();
+        resolve(outcome);
+      };
+      const timer = unref(
+        setTimeout(() => settle({ ok: false, error: "timeout" }), timeoutS * 1000 + ABANDON_GRACE_MS),
+      );
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.pending.set(call.callId, { call, settle, timer });
+
+      const waiter = this.waiters[0];
+      if (waiter) {
+        waiter.deliver(call);
+      } else {
+        this.queue.push(call);
+        this.armOfflineTimer();
+      }
+    });
+  }
+
+  /** Cuántas llamadas esperan a que el gateway las recoja. */
+  queued(): number {
+    return this.queue.length;
+  }
+
+  /** Cierre del plugin: suelta esperas y cierra toda llamada con `fogar_unavailable`. */
+  close(): void {
+    clearTimeout(this.offlineTimer);
+    for (const w of [...this.waiters]) w.deliver(null);
+    this.failAll();
+    clearTimeout(this.offlineTimer);
+  }
+
+  // --- interno ---------------------------------------------------------------------------
+
+  private gatewayLost() {
+    this.lastPollAt = Number.NEGATIVE_INFINITY;
+    this.drainQueue();
+  }
+
+  private drainQueue() {
+    for (const call of [...this.queue]) {
+      this.pending.get(call.callId)?.settle({ ok: false, error: "fogar_unavailable" });
+    }
+    this.queue = [];
+  }
+
+  private failAll() {
+    for (const entry of [...this.pending.values()]) {
+      entry.settle({ ok: false, error: "fogar_unavailable" });
+    }
+    this.queue = [];
+  }
+
+  /** Sin esperas abiertas: cuando venzan los 60 s desde la última, la cola se drena. */
+  private armOfflineTimer() {
+    if (this.waiters.length > 0) return;
+    clearTimeout(this.offlineTimer);
+    const due = this.lastPollAt + OFFLINE_AFTER_MS - Date.now() + 1;
+    if (!Number.isFinite(due)) return;
+    this.offlineTimer = unref(
+      setTimeout(() => {
+        if (!this.gatewayAlive()) this.drainQueue();
+        else this.armOfflineTimer();
+      }, Math.max(due, 0)),
+    );
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "@fogarhome/openclaw-plugin-fogar",
+  "version": "0.1.0",
+  "description": "Plugin «Fogar» de OpenClaw: ofrece al agente las herramientas que los aparatos declaran al gateway de Fogar.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "openclaw.plugin.json",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "openclaw": ">=2026.12.1"
+  },
+  "devDependencies": {
+    "openclaw": "2026.12.1",
+    "typescript": "7.0.2",
+    "vitest": "^3.2.0"
+  },
+  "engines": {
+    "node": ">=24.16.0 <25 || >=26.1.0"
+  },
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "compat": {
+      "pluginApi": ">=2026.12.1"
+    },
+    "build": {
+      "openclawVersion": "2026.12.1"
+    }
+  }
+}

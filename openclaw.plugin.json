@@ -1,0 +1,46 @@
+{
+  "id": "fogar",
+  "name": "Fogar",
+  "description": "Ofrece al agente las herramientas de los aparatos de Fogar (la tele) a través del gateway de Fogar.",
+  "version": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "skills": ["./skills"],
+  "contracts": {
+    "tools": [
+      "tv_state",
+      "tv_open",
+      "tv_open_app",
+      "tv_netflix",
+      "tv_youtube",
+      "tv_nav",
+      "tv_media",
+      "tv_volume",
+      "tv_power",
+      "tv_source",
+      "tv_channel",
+      "tv_spotify",
+      "tv_key",
+      "tv_type",
+      "tv_links",
+      "tv_click_text",
+      "tv_click_at",
+      "tv_screenshot",
+      "tv_present",
+      "tv_show_html",
+      "tv_update",
+      "tv_close",
+      "tv_toast",
+      "tv_activity",
+      "tv_idle",
+      "tv_admin_link",
+      "tv_events"
+    ]
+  }
+}

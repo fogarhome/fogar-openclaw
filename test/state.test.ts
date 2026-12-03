@@ -1,0 +1,280 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FogarState, MAX_WAIT_MS, OFFLINE_AFTER_MS } from "../src/state.js";
+
+const tool = (name: string, extra: Record<string, unknown> = {}) => ({
+  name,
+  description: `desc ${name}`,
+  input_schema: { type: "object", properties: {} },
+  timeout_s: 20,
+  online: true,
+  visibility: "household",
+  ...extra,
+});
+
+const catalog = {
+  tools: [
+    tool("tv_state"),
+    tool("tv_netflix", { visibility: "person:u1" }),
+    tool("tv_power", { online: false }),
+    tool("tv_toast", { timeout_s: 1 }),
+  ],
+  audiences: { "agent:main:fogar-home": "household", "agent:main:fogar-u1": "person:u1" },
+};
+
+const req = (tool = "tv_state", sessionKey = "agent:main:fogar-home") => ({
+  toolCallId: "tc1",
+  tool,
+  args: { secret: "no a los logs" },
+  sessionKey,
+  agentId: "main",
+  runId: "run1",
+});
+
+/** Un poll abierto que se queda esperando: el gateway está vivo. */
+function openPoll(state: FogarState, signal?: AbortSignal) {
+  return state.nextCall(MAX_WAIT_MS, signal);
+}
+
+describe("FogarState", () => {
+  let state: FogarState;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    state = new FogarState();
+  });
+  afterEach(() => {
+    state.close();
+    vi.useRealTimers();
+  });
+
+  describe("tool factory filter", () => {
+    beforeEach(() => {
+      expect(state.setCatalog(catalog)).toBe(true);
+      void openPoll(state);
+    });
+
+    it("no audience → nothing", () => {
+      expect(state.toolsFor("agent:main:telegram")).toEqual([]);
+      expect(state.toolsFor(undefined)).toEqual([]);
+    });
+
+    it("household → only household, online", () => {
+      expect(state.toolsFor("agent:main:fogar-home").map((t) => t.name)).toEqual([
+        "tv_state",
+        "tv_toast",
+      ]);
+    });
+
+    it("person → theirs and the household's", () => {
+      expect(state.toolsFor("agent:main:fogar-u1").map((t) => t.name)).toEqual([
+        "tv_state",
+        "tv_netflix",
+        "tv_toast",
+      ]);
+    });
+
+    it("offline tool is never offered", () => {
+      const names = state.toolsFor("agent:main:fogar-u1").map((t) => t.name);
+      expect(names).not.toContain("tv_power");
+    });
+
+    it("unknown names from the gateway are ignored", () => {
+      expect(state.setCatalog({ tools: [tool("ha_light")], audiences: {} })).toBe(true);
+      expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);
+    });
+  });
+
+  it("no poll for 61 s → nothing offered", async () => {
+    state.setCatalog(catalog);
+    const poll = state.nextCall(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(await poll).toEqual({ call: null });
+    expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(OFFLINE_AFTER_MS + 1000);
+    expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);
+  });
+
+  it("an open long poll keeps the gateway alive past 60 s", async () => {
+    state.setCatalog(catalog);
+    void openPoll(state);
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS - 1);
+    expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+  });
+
+  it("rejects a malformed catalog and keeps the previous one", () => {
+    state.setCatalog(catalog);
+    void openPoll(state);
+    for (const bad of [
+      null,
+      [],
+      { tools: "x", audiences: {} },
+      { tools: [tool("tv_state", { timeout_s: 0 })], audiences: {} },
+      { tools: [tool("tv_state", { timeout_s: 61 })], audiences: {} },
+      { tools: [tool("tv_state", { input_schema: [] })], audiences: {} },
+      { tools: [tool("tv_state", { online: "yes" })], audiences: {} },
+      { tools: [], audiences: { k: 1 } },
+      { tools: [] },
+    ]) {
+      expect(state.setCatalog(bad)).toBe(false);
+    }
+    expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+  });
+
+  it("nextCall caps waitMs at 55 s", async () => {
+    const poll = state.nextCall(10 * 60_000);
+    let done = false;
+    void poll.then(() => (done = true));
+    await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+    expect(done).toBe(true);
+  });
+
+  it("execute resolved by fogar.result", async () => {
+    state.setCatalog(catalog);
+    const poll = openPoll(state);
+    const pending = state.call(req(), 20);
+    const { call } = await poll;
+    expect(call).toMatchObject({
+      toolCallId: "tc1",
+      tool: "tv_state",
+      args: { secret: "no a los logs" },
+      sessionKey: "agent:main:fogar-home",
+      agentId: "main",
+      runId: "run1",
+    });
+    expect(state.result({ callId: call!.callId, ok: true, result: { power: "on" } })).toBe("ok");
+    expect(await pending).toEqual({ ok: true, result: { power: "on" } });
+  });
+
+  it("a queued call waits for the next poll", async () => {
+    state.setCatalog(catalog);
+    const first = openPoll(state);
+    const a = state.call(req(), 20);
+    const callA = (await first).call!;
+    const b = state.call(req("tv_toast"), 20);
+    const callB = (await state.nextCall(1000)).call!;
+    expect(callB.tool).toBe("tv_toast");
+    state.result({ callId: callB.callId, ok: false, error: "device_error", code: "no_screen" });
+    state.result({ callId: callA.callId, ok: true, result: 1 });
+    expect(await b).toEqual({ ok: false, error: "device_error", code: "no_screen" });
+    expect(await a).toEqual({ ok: true, result: 1 });
+  });
+
+  it("a call resolves only once; unknown ids are refused", async () => {
+    const poll = openPoll(state);
+    const pending = state.call(req(), 20);
+    const { call } = await poll;
+    expect(state.result({ callId: call!.callId, ok: true, result: "a" })).toBe("ok");
+    expect(state.result({ callId: call!.callId, ok: true, result: "b" })).toBe("unknown");
+    expect(state.result({ callId: "nope", ok: true, result: "c" })).toBe("unknown");
+    expect(await pending).toEqual({ ok: true, result: "a" });
+  });
+
+  it("validates fogar.result at the boundary", async () => {
+    const poll = openPoll(state);
+    const pending = state.call(req(), 20);
+    const id = (await poll).call!.callId;
+    for (const bad of [
+      null,
+      { callId: 1, ok: true },
+      { callId: id },
+      { callId: id, ok: "true" },
+      { callId: id, ok: false },
+      { callId: id, ok: false, error: "Boom! stack trace" },
+    ]) {
+      expect(state.result(bad)).toBe("invalid");
+    }
+    // un code raro se descarta, el error vale
+    expect(state.result({ callId: id, ok: false, error: "device_error", code: "x y" })).toBe("ok");
+    expect(await pending).toEqual({ ok: false, error: "device_error" });
+  });
+
+  it("timeout at timeout_s + 5 s", async () => {
+    void openPoll(state);
+    const pending = state.call(req("tv_toast"), 1);
+    let settled = false;
+    void pending.then(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(5999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await pending).toEqual({ ok: false, error: "timeout" });
+  });
+
+  it("a late result after the timeout is refused", async () => {
+    const poll = openPoll(state);
+    const pending = state.call(req("tv_toast"), 1);
+    const id = (await poll).call!.callId;
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(await pending).toEqual({ ok: false, error: "timeout" });
+    expect(state.result({ callId: id, ok: true, result: 1 })).toBe("unknown");
+  });
+
+  it("fogar_unavailable without gateway", async () => {
+    expect(await state.call(req(), 20)).toEqual({ ok: false, error: "fogar_unavailable" });
+    const poll = state.nextCall(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await poll;
+    await vi.advanceTimersByTimeAsync(OFFLINE_AFTER_MS + 1);
+    expect(await state.call(req(), 20)).toEqual({ ok: false, error: "fogar_unavailable" });
+  });
+
+  it("gateway lost with calls queued: none hangs (Review Focus 2)", async () => {
+    const poll = openPoll(state);
+    const delivered = state.call(req(), 60);
+    const deliveredId = (await poll).call!.callId;
+    // el gateway ya no vuelve a esperar (se reinicia): lo nuevo queda en cola
+    const queued1 = state.call(req("tv_toast"), 60);
+    const queued2 = state.call(req("tv_power"), 60);
+    expect(state.queued()).toBe(2);
+    await vi.advanceTimersByTimeAsync(OFFLINE_AFTER_MS + 1);
+    expect(await queued1).toEqual({ ok: false, error: "fogar_unavailable" });
+    expect(await queued2).toEqual({ ok: false, error: "fogar_unavailable" });
+    expect(state.queued()).toBe(0);
+    // lo ya entregado acaba en timeout_s + 5 s y su resultado tardío se rechaza
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(await delivered).toEqual({ ok: false, error: "timeout" });
+    expect(state.result({ callId: deliveredId, ok: true, result: 1 })).toBe("unknown");
+  });
+
+  it("a dropped long poll (its signal aborts) means the gateway is gone at once", async () => {
+    state.setCatalog(catalog);
+    const conn = new AbortController();
+    const poll = openPoll(state, conn.signal);
+    expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+    conn.abort();
+    expect(await poll).toEqual({ call: null });
+    expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);
+    expect(await state.call(req(), 20)).toEqual({ ok: false, error: "fogar_unavailable" });
+    // vuelve: otra espera y todo sigue
+    void openPoll(state);
+    expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+  });
+
+  it("one dropped poll is not a loss while the other is open", async () => {
+    state.setCatalog(catalog);
+    const a = new AbortController();
+    void openPoll(state, a.signal);
+    void openPoll(state);
+    a.abort();
+    expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
+  });
+
+  it("abort by signal removes the call from the queue", async () => {
+    const poll = state.nextCall(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await poll; // sin espera abierta, pero vivo
+    const ctl = new AbortController();
+    const pending = state.call(req(), 20, ctl.signal);
+    expect(state.queued()).toBe(1);
+    ctl.abort();
+    await expect(pending).rejects.toThrow();
+    expect(state.queued()).toBe(0);
+    expect((await state.nextCall(0)).call).toBeNull();
+  });
+
+  it("an already aborted signal never queues", async () => {
+    void openPoll(state);
+    const ctl = new AbortController();
+    ctl.abort();
+    await expect(state.call(req(), 20, ctl.signal)).rejects.toThrow();
+    expect(state.queued()).toBe(0);
+  });
+});
