@@ -46,11 +46,12 @@ npm run build
 
 ## Instalarlo a mano
 
-En la máquina de OpenClaw (en green-house es producción: pregúntale antes a Sito).
+En la máquina de OpenClaw (si es producción, avisa antes a quien la administre). Repo: https://github.com/fogarhome/fogar-openclaw
 
 ```bash
+git clone https://github.com/fogarhome/fogar-openclaw.git && cd fogar-openclaw
 npm ci --ignore-scripts && npm run build
-openclaw plugins install /ruta/a/fogar-openclaw
+openclaw plugins install "$PWD"
 # y gatewayDeviceId en plugins.entries.fogar.config (ver «Configuración»)
 openclaw plugins inspect fogar --runtime
 ```
