@@ -30,6 +30,13 @@ const MIN_TIMEOUT_S = 1;
 const MAX_TIMEOUT_S = 60;
 const CODE = /^[a-z_]{1,64}$/;
 
+/** Nivel efectivo de una herramienta (ya con el suelo del gateway). `unknown`: llegó un valor
+ * que no es ninguno de los cuatro. Sin `level` (gateway ≤ 5.3) la herramienta se ofrece como antes. */
+export type ToolLevel = "read" | "operate" | "sensitive" | "manage";
+const LEVELS: ReadonlySet<string> = new Set<ToolLevel>(["read", "operate", "sensitive", "manage"]);
+/** Lo máximo que se ofrece al agente: nunca pasa de `operate`. */
+const AGENT_LEVELS: ReadonlySet<string> = new Set<ToolLevel>(["read", "operate"]);
+
 export interface CatalogTool {
   name: string;
   description: string;
@@ -37,6 +44,14 @@ export interface CatalogTool {
   timeoutS: number;
   online: boolean;
   visibility: string;
+  level?: ToolLevel | "unknown";
+}
+
+/** Audiencia de una conversación. El gateway manda hoy un texto (`household` | `person:<id>`);
+ * `role` (owner | admin | member) llegará con el gateway ≥ 5.4 y todavía no decide nada. */
+export interface Audience {
+  audience: string;
+  role?: string;
 }
 
 export interface CallRequest {
@@ -73,7 +88,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 
 function parseTool(raw: unknown): CatalogTool | null {
   if (!isObject(raw)) return null;
-  const { name, description, input_schema, timeout_s, online, visibility } = raw;
+  const { name, description, input_schema, timeout_s, online, visibility, level } = raw;
   if (typeof name !== "string" || typeof description !== "string") return null;
   if (!isObject(input_schema)) return null;
   if (
@@ -85,7 +100,27 @@ function parseTool(raw: unknown): CatalogTool | null {
     return null;
   }
   if (typeof online !== "boolean" || typeof visibility !== "string") return null;
-  return { name, description, inputSchema: input_schema, timeoutS: timeout_s, online, visibility };
+  const tool: CatalogTool = {
+    name,
+    description,
+    inputSchema: input_schema,
+    timeoutS: timeout_s,
+    online,
+    visibility,
+  };
+  // Falta → como hoy. Presente pero ilegible → `unknown`, que no se ofrece (falla cerrado).
+  if (level !== undefined) {
+    tool.level = typeof level === "string" && LEVELS.has(level) ? (level as ToolLevel) : "unknown";
+  }
+  return tool;
+}
+
+/** Un valor de `audiences`: el texto de siempre o `{audience, role?}`. null si no vale. */
+function parseAudience(raw: unknown): Audience | null {
+  if (typeof raw === "string") return { audience: raw };
+  if (!isObject(raw) || typeof raw.audience !== "string") return null;
+  if (raw.role === undefined) return { audience: raw.audience };
+  return typeof raw.role === "string" ? { audience: raw.audience, role: raw.role } : null;
 }
 
 function unref(timer: ReturnType<typeof setTimeout>) {
@@ -95,7 +130,7 @@ function unref(timer: ReturnType<typeof setTimeout>) {
 
 export class FogarState {
   private tools: CatalogTool[] = [];
-  private audiences = new Map<string, string>();
+  private audiences = new Map<string, Audience>();
   private queue: QueuedCall[] = [];
   private waiters: Waiter[] = [];
   private pending = new Map<string, Pending>();
@@ -118,10 +153,11 @@ export class FogarState {
       if (!tool) return false;
       if (KNOWN.has(tool.name)) tools.push(tool); // uno que no conocemos no se puede ofrecer
     }
-    const audiences = new Map<string, string>();
+    const audiences = new Map<string, Audience>();
     for (const [key, value] of entries) {
-      if (typeof value !== "string") return false;
-      audiences.set(key, value);
+      const audience = parseAudience(value);
+      if (!audience) return false;
+      audiences.set(key, audience);
     }
     this.tools = tools;
     this.audiences = audiences;
@@ -188,15 +224,18 @@ export class FogarState {
     return this.waiters.length > 0 || Date.now() - this.lastPollAt <= OFFLINE_AFTER_MS;
   }
 
-  /** Lo que ve el agente en una conversación: nada sin gateway o sin audiencia conocida. Un
+  /** Lo que ve el agente en una conversación: nada sin gateway o sin audiencia conocida, y
+   * nunca una herramienta por encima de `operate` (o de nivel desconocido). Un
    * nombre repetido se ofrece una vez (la primera que vale): OpenClaw no admite dos iguales. */
   toolsFor(sessionKey: string | undefined): CatalogTool[] {
     if (!sessionKey || !this.gatewayAlive()) return [];
-    const audience = this.audiences.get(sessionKey);
+    const audience = this.audiences.get(sessionKey)?.audience;
     if (audience === undefined) return [];
     const seen = new Set<string>();
     return this.tools.filter((t) => {
       if (!t.online || (t.visibility !== "household" && t.visibility !== audience)) return false;
+      // Techo `operate` del agente (ADR authz §2.4): `sensitive`, `manage` y lo desconocido, no.
+      if (t.level !== undefined && !AGENT_LEVELS.has(t.level)) return false;
       if (seen.has(t.name)) return false;
       seen.add(t.name);
       return true;
