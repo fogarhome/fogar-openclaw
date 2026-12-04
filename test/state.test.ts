@@ -135,30 +135,6 @@ describe("FogarState", () => {
     });
   });
 
-  describe("audience role", () => {
-    it("accepts the plain string and {audience, role}; role decides nothing yet", () => {
-      expect(
-        state.setCatalog({
-          tools: [tool("tv_state"), tool("tv_netflix", { visibility: "person:u1" })],
-          audiences: {
-            "agent:main:fogar-home": "household",
-            "agent:main:fogar-u1": { audience: "person:u1", role: "admin" },
-            "agent:main:fogar-u2": { audience: "household" },
-          },
-        }),
-      ).toBe(true);
-      void openPoll(state);
-      expect(state.toolsFor("agent:main:fogar-u1").map((t) => t.name)).toEqual(["tv_state", "tv_netflix"]);
-      expect(state.toolsFor("agent:main:fogar-u2").map((t) => t.name)).toEqual(["tv_state"]);
-    });
-
-    it("rejects a malformed audience entry", () => {
-      for (const bad of [{ audience: 1 }, { audience: "household", role: 7 }, { role: "admin" }, null]) {
-        expect(state.setCatalog({ tools: [], audiences: { k: bad } })).toBe(false);
-      }
-    });
-  });
-
   it("no poll for 61 s → nothing offered", async () => {
     state.setCatalog(catalog);
     const poll = state.nextCall(1000);

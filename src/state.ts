@@ -47,13 +47,6 @@ export interface CatalogTool {
   level?: ToolLevel | "unknown";
 }
 
-/** Audiencia de una conversación. El gateway manda hoy un texto (`household` | `person:<id>`);
- * `role` (owner | admin | member) llegará con el gateway ≥ 5.4 y todavía no decide nada. */
-export interface Audience {
-  audience: string;
-  role?: string;
-}
-
 export interface CallRequest {
   toolCallId: string;
   tool: string;
@@ -115,14 +108,6 @@ function parseTool(raw: unknown): CatalogTool | null {
   return tool;
 }
 
-/** Un valor de `audiences`: el texto de siempre o `{audience, role?}`. null si no vale. */
-function parseAudience(raw: unknown): Audience | null {
-  if (typeof raw === "string") return { audience: raw };
-  if (!isObject(raw) || typeof raw.audience !== "string") return null;
-  if (raw.role === undefined) return { audience: raw.audience };
-  return typeof raw.role === "string" ? { audience: raw.audience, role: raw.role } : null;
-}
-
 function unref(timer: ReturnType<typeof setTimeout>) {
   (timer as { unref?: () => void }).unref?.();
   return timer;
@@ -130,7 +115,7 @@ function unref(timer: ReturnType<typeof setTimeout>) {
 
 export class FogarState {
   private tools: CatalogTool[] = [];
-  private audiences = new Map<string, Audience>();
+  private audiences = new Map<string, string>();
   private queue: QueuedCall[] = [];
   private waiters: Waiter[] = [];
   private pending = new Map<string, Pending>();
@@ -153,11 +138,10 @@ export class FogarState {
       if (!tool) return false;
       if (KNOWN.has(tool.name)) tools.push(tool); // uno que no conocemos no se puede ofrecer
     }
-    const audiences = new Map<string, Audience>();
+    const audiences = new Map<string, string>();
     for (const [key, value] of entries) {
-      const audience = parseAudience(value);
-      if (!audience) return false;
-      audiences.set(key, audience);
+      if (typeof value !== "string") return false;
+      audiences.set(key, value);
     }
     this.tools = tools;
     this.audiences = audiences;
@@ -229,7 +213,7 @@ export class FogarState {
    * nombre repetido se ofrece una vez (la primera que vale): OpenClaw no admite dos iguales. */
   toolsFor(sessionKey: string | undefined): CatalogTool[] {
     if (!sessionKey || !this.gatewayAlive()) return [];
-    const audience = this.audiences.get(sessionKey)?.audience;
+    const audience = this.audiences.get(sessionKey);
     if (audience === undefined) return [];
     const seen = new Set<string>();
     return this.tools.filter((t) => {
