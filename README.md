@@ -57,4 +57,4 @@ openclaw plugins install "$PWD"
 openclaw plugins inspect fogar --runtime
 ```
 
-Después, `fogar-gw status` en el gateway debe decir «plugin Fogar v0.1.0 (tv)». Un agente con herramientas restringidas (`tools.allow`) no verá las `tv_*` hasta que se le permitan. Si la tele usaba el MCP `tv-canvas`, desactívalo para que no haya dos `tv_*`.
+Después, `fogar-gw status` en el gateway debe decir «plugin Fogar v0.2.0 (tv)». Un agente con herramientas restringidas (`tools.allow`) no verá las `tv_*` hasta que se le permitan. Si la tele usaba el MCP `tv-canvas`, desactívalo para que no haya dos `tv_*`.
