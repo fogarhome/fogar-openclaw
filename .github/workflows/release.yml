@@ -13,15 +13,13 @@ jobs:
     uses: fogarhome/.github/.github/workflows/release.yml@main
     permissions:
       contents: write
-      issues: write
-      pull-requests: write
       id-token: write
       attestations: write
     with:
-      node-version: "24" # package.json engines: >=24.16.0 <25 || >=26.1.0
+      node-version: "24" # solo para el build; package.json engines: >=24.16.0 <25 || >=26.1.0
       # La versión vive en package.json (y su lock) y en el manifiesto del plugin.
       version-cmd: >-
-        npm version --no-git-tag-version --allow-same-version "$VERSION" &&
+        npm version --ignore-scripts --no-git-tag-version --allow-same-version "$VERSION" &&
         jq --arg v "$VERSION" '.version = $v' openclaw.plugin.json > openclaw.plugin.json.tmp &&
         mv openclaw.plugin.json.tmp openclaw.plugin.json
       # tsc ya escribe en dist/, así que el paquete va a release/.
