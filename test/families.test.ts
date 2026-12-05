@@ -31,4 +31,11 @@ describe("families", () => {
     expect(skill).not.toContain("tv-canvas");
     expect(skill).toContain("personal_data");
   });
+
+  it("the fogar-tv skill has a section for every tv tool", () => {
+    const skill = readFileSync(new URL("../skills/fogar-tv/SKILL.md", import.meta.url), "utf8");
+    const headings = skill.split("\n").filter((l) => l.startsWith("## "));
+    const missing = FAMILIES.tv.filter((n) => !headings.some((h) => new RegExp(`\\b${n}\\b`).test(h)));
+    expect(missing).toEqual([]);
+  });
 });
