@@ -90,6 +90,51 @@ describe("FogarState", () => {
     });
   });
 
+  describe("tool level (techo operate del agente)", () => {
+    const home = "agent:main:fogar-home";
+    const offered = (levels: Record<string, unknown>) => {
+      const tools = Object.entries(levels).map(([n, level]) => tool(n, levelOf(level)));
+      expect(state.setCatalog({ tools, audiences: catalog.audiences })).toBe(true);
+      void openPoll(state);
+      return state.toolsFor(home).map((t) => t.name);
+    };
+    // `undefined` = el gateway no manda `level` (≤ 5.3)
+    const levelOf = (level: unknown) => (level === undefined ? {} : { level });
+
+    it("no level (gateway ≤ 5.3) → offered as before", () => {
+      expect(offered({ tv_state: undefined, tv_toast: undefined })).toEqual(["tv_state", "tv_toast"]);
+    });
+
+    it("read and operate → offered", () => {
+      expect(offered({ tv_state: "read", tv_toast: "operate" })).toEqual(["tv_state", "tv_toast"]);
+    });
+
+    it("sensitive, manage and unknown levels → never offered (fail closed)", () => {
+      expect(
+        offered({
+          tv_state: "read",
+          tv_screenshot: "sensitive",
+          tv_admin_link: "manage",
+          tv_key: "root",
+          tv_type: "OPERATE",
+          tv_click_at: 3,
+          tv_close: null,
+        }),
+      ).toEqual(["tv_state"]);
+    });
+
+    it("a sensitive entry does not hide a later operate one of the same name", () => {
+      expect(
+        state.setCatalog({
+          tools: [tool("tv_state", { level: "sensitive" }), tool("tv_state", { level: "operate" })],
+          audiences: catalog.audiences,
+        }),
+      ).toBe(true);
+      void openPoll(state);
+      expect(state.toolsFor(home)).toHaveLength(1);
+    });
+  });
+
   it("no poll for 61 s → nothing offered", async () => {
     state.setCatalog(catalog);
     const poll = state.nextCall(1000);
