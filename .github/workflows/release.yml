@@ -1,0 +1,32 @@
+# Release común de fogarhome (fogarhome/.github): versión, CHANGELOG, tag y GitHub Release con el
+# .tgz del plugin, SHA256SUMS y attestation de procedencia.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  release:
+    uses: fogarhome/.github/.github/workflows/release.yml@main
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write
+      attestations: write
+    with:
+      node-version: "24" # package.json engines: >=24.16.0 <25 || >=26.1.0
+      # La versión vive en package.json (y su lock) y en el manifiesto del plugin.
+      version-cmd: >-
+        npm version --no-git-tag-version --allow-same-version "$VERSION" &&
+        jq --arg v "$VERSION" '.version = $v' openclaw.plugin.json > openclaw.plugin.json.tmp &&
+        mv openclaw.plugin.json.tmp openclaw.plugin.json
+      # tsc ya escribe en dist/, así que el paquete va a release/.
+      build: >-
+        npm ci --ignore-scripts && npm run build &&
+        mkdir -p release && npm pack --ignore-scripts --pack-destination release
+      dist-dir: release
+      commit-assets: CHANGELOG.md package.json package-lock.json openclaw.plugin.json
