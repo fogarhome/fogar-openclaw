@@ -1,6 +1,6 @@
 {
   "name": "@fogarhome/openclaw-plugin-fogar",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Plugin «Fogar» de OpenClaw: ofrece al agente las herramientas que los aparatos declaran al gateway de Fogar.",
   "type": "module",
   "private": true,

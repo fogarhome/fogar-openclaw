@@ -7,7 +7,7 @@
  * aquí: llegan del aparato, por el gateway, en cada `fogar.catalog`.
  */
 
-export const PLUGIN_VERSION = "0.2.1";
+export const PLUGIN_VERSION = "0.3.0";
 
 export const FAMILIES = {
   tv: [
