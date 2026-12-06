@@ -22,7 +22,7 @@ import type {
   OpenClawPluginToolFactory,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "./families.js";
-import { FogarState, type CatalogTool } from "./state.js";
+import { FogarState, type CatalogTool, type Carry } from "./state.js";
 
 type Api = Pick<
   OpenClawPluginApi,
@@ -89,9 +89,18 @@ function makeTool(state: FogarState, spec: CatalogTool, ctx: OpenClawPluginToolC
   };
 }
 
+/** Dónde vive `Carry`: en el proceso (`globalThis`), no en el módulo, porque una recarga carga
+ * otro módulo. Un reinicio de OpenClaw lo vacía; entonces el gateway reconecta y lo reenvía. */
+export const CARRY_KEY = Symbol.for("fogarhome.openclaw-plugin-fogar.carry");
+
+function processCarry(): Carry {
+  const g = globalThis as { [CARRY_KEY]?: Carry };
+  return (g[CARRY_KEY] ??= {});
+}
+
 /** Registra métodos y herramientas en `api`; devuelve el estado (para los tests). */
-export function registerFogar(api: Api): FogarState {
-  const state = new FogarState();
+export function registerFogar(api: Api, carry: Carry = processCarry()): FogarState {
+  const state = new FogarState(carry);
   const deviceId = gatewayDeviceId(api.pluginConfig);
 
   api.registerGatewayMethod(

@@ -7,7 +7,7 @@ Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos d
 - El gateway llama a cuatro métodos que registra el plugin (scope `operator.write`, y solo desde el dispositivo `gatewayDeviceId`; cualquier otro cliente recibe `FORBIDDEN`):
   - `fogar.hello` `{}` → `{version, families}`
   - `fogar.catalog` `{tools, audiences}` → `{ok: true}`
-  - `fogar.nextCall` `{waitMs, catalogAware?}` → `{call | null, needCatalog?}` (espera larga, como mucho 55 s). Con `catalogAware: true`, una instancia sin catálogo (recién arrancada o recargada) responde `needCatalog: true`: la primera vez en el acto y después en cada respuesta, sin cortar la espera. El gateway debe volver a mandar `fogar.catalog`. Sin `catalogAware`, todo sigue igual que antes.
+  - `fogar.nextCall` `{waitMs, catalogAware?}` → `{call | null, needCatalog?}` (espera larga, como mucho 25 s: un `waitMs` mayor se recorta). Con `catalogAware: true`, una instancia sin catálogo (OpenClaw recién arrancado) responde `needCatalog: true`: la primera vez en el acto y después en cada respuesta, sin cortar la espera. El gateway debe volver a mandar `fogar.catalog`. Sin `catalogAware`, todo sigue igual que antes.
   - `fogar.result` `{callId, ok, result? | error, code?}` → `{ok: true}`
   - Errores: `FORBIDDEN` con `details.reason` `not_gateway` | `not_configured`; `INVALID_REQUEST` con `details.reason` `invalid_catalog` | `invalid_result` | `unknown_call`.
 - Límites: un catálogo de más de 256 herramientas o 1000 audiencias se rechaza entero (queda el anterior); como mucho 4 esperas `fogar.nextCall` abiertas (las demás contestan `{call: null}` al momento); un nombre repetido se ofrece una vez.
@@ -16,7 +16,7 @@ Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos d
 - Sin una espera larga del gateway en los últimos 60 s, el plugin no ofrece nada y una llamada devuelve `fogar_unavailable`. Una llamada se abandona a `timeout_s + 5` s con `timeout`.
 - Los nombres de las herramientas van en `src/families.ts` (fuente única) y en `contracts.tools` de `openclaw.plugin.json` (un test comprueba que coinciden). Una herramienta nueva es una versión nueva del plugin.
 - Trae la skill `fogar-tv` (`skills/fogar-tv/SKILL.md`).
-- Se recarga sin esperar a que acaben los turnos (`reload.turnHandover` en el manifiesto): cada turno se para en su siguiente paso del modelo y sigue con la versión nueva. La instancia vieja termina sus llamadas admitidas (una herramienta en curso acaba en ella) y al desmontarse (`onDispose`) suelta las esperas y cierra lo que quede con `fogar_unavailable`. La nueva empieza sin catálogo y se lo pide al gateway (ver `needCatalog`).
+- Se recarga sin esperar a que acaben los turnos (`reload.turnHandover` en el manifiesto): cada turno se para en su siguiente paso del modelo y sigue con la versión nueva. La instancia vieja termina sus llamadas admitidas (una herramienta en curso y las esperas abiertas, ≤ 25 s) y al desmontarse (`onDispose`) cierra lo que quede con `fogar_unavailable`. La nueva hereda el último catálogo válido y la hora de la última espera (en memoria del proceso, `globalThis`), así que el turno sigue con sus herramientas. Tras reiniciar OpenClaw no hay nada que heredar y se usa `needCatalog`.
 
 ## Seguridad
 

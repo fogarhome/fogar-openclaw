@@ -216,7 +216,8 @@ describe("FogarState", () => {
     expect(await pending).toEqual({ ok: true, result: 1 });
   });
 
-  it("nextCall caps waitMs at 55 s", async () => {
+  it("nextCall caps waitMs at MAX_WAIT_MS (25 s: fits OpenClaw's 60 s reload drain)", async () => {
+    expect(MAX_WAIT_MS).toBeLessThanOrEqual(25_000);
     const poll = state.nextCall(10 * 60_000);
     let done = false;
     void poll.then(() => (done = true));
@@ -441,6 +442,41 @@ describe("FogarState", () => {
       expect(done).toBe(false);
       await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
       expect(await poll).toEqual({ call: null });
+    });
+
+    it("a queued call goes out at once, flagged", async () => {
+      await state.nextCall(0); // el gateway está vivo: la llamada se encola
+      void state.call(req(), 20).catch(() => undefined);
+      const r = await state.nextCall(MAX_WAIT_MS, undefined, true);
+      expect(r.call?.tool).toBe("tv_state");
+      expect(r.needCatalog).toBe(true);
+    });
+
+    it("an aborted poll does not spend the immediate ask", async () => {
+      const ctl = new AbortController();
+      ctl.abort();
+      await state.nextCall(MAX_WAIT_MS, ctl.signal, true);
+      expect(await state.nextCall(MAX_WAIT_MS, undefined, true)).toEqual({ call: null, needCatalog: true });
+    });
+
+    it("carry: a new instance starts with the last valid catalog and poll time", () => {
+      const carry = {};
+      const first = new FogarState(carry);
+      expect(first.setCatalog(catalog)).toBe(true);
+      void first.nextCall(0);
+      first.close();
+      const second = new FogarState(carry);
+      expect(second.toolsFor("agent:main:fogar-home").map((t) => t.name)).toEqual(["tv_state", "tv_toast"]);
+      second.close();
+    });
+
+    it("carry: a rejected catalog never replaces the carried one", () => {
+      const carry: { catalog?: unknown } = {};
+      const first = new FogarState(carry);
+      first.setCatalog(catalog);
+      first.setCatalog({ tools: "no" });
+      expect(carry.catalog).toBe(catalog);
+      first.close();
     });
 
     it("close is idempotent (onDispose and the service stop may both run)", async () => {

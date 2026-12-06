@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import entry, { registerFogar } from "../src/index.js";
+import entry, { CARRY_KEY, registerFogar } from "../src/index.js";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "../src/families.js";
 import { FogarState } from "../src/state.js";
 
@@ -65,7 +65,11 @@ const catalog = {
 
 describe("plugin fogar", () => {
   let state: FogarState | undefined;
-  afterEach(() => state?.close());
+  afterEach(() => {
+    state?.close();
+    // Lo que hereda una instancia al recargar vive en el proceso: no debe pasar de un test a otro.
+    delete (globalThis as Record<symbol, unknown>)[CARRY_KEY];
+  });
 
   it("entry id is fogar", () => {
     expect(entry.id).toBe("fogar");
@@ -124,6 +128,19 @@ describe("plugin fogar", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a reloaded instance inherits the catalog: a turn that moves to it keeps its tools", async () => {
+    const old = fakeApi();
+    state = registerFogar(old.api as never);
+    await old.call("fogar.catalog", catalog);
+    void old.call("fogar.nextCall", { waitMs: 0 });
+    state.close(); // la instancia vieja se desmonta
+    const fresh = fakeApi();
+    state = registerFogar(fresh.api as never);
+    const tools = fresh.tools[0].factory({ sessionKey: "agent:main:fogar-home" }) as { name: string }[];
+    expect(tools.map((t) => t.name)).toEqual(["tv_netflix"]);
+    expect(await fresh.call("fogar.nextCall", { waitMs: 0, catalogAware: true })).toEqual([true, { call: null }]);
   });
 
   it("nextCall passes catalogAware through: a fresh instance asks for its catalog", async () => {
