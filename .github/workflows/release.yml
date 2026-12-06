@@ -17,14 +17,18 @@ jobs:
       attestations: write
     with:
       node-version: "24" # solo para el build; package.json engines: >=24.16.0 <25 || >=26.1.0
-      # La versión vive en package.json (y su lock) y en el manifiesto del plugin.
+      # La versión vive en package.json (y su lock), en el manifiesto del plugin y en PLUGIN_VERSION
+      # (src/families.ts), que es la que el plugin le dice al gateway en fogar.hello.
       version-cmd: >-
         npm version --ignore-scripts --no-git-tag-version --allow-same-version "$VERSION" &&
         jq --arg v "$VERSION" '.version = $v' openclaw.plugin.json > openclaw.plugin.json.tmp &&
-        mv openclaw.plugin.json.tmp openclaw.plugin.json
-      # tsc ya escribe en dist/, así que el paquete va a release/.
+        mv openclaw.plugin.json.tmp openclaw.plugin.json &&
+        sed -i -E "s/^export const PLUGIN_VERSION = \"[^\"]*\";$/export const PLUGIN_VERSION = \"$VERSION\";/" src/families.ts &&
+        grep -qxF "export const PLUGIN_VERSION = \"$VERSION\";" src/families.ts
+      # tsc ya escribe en dist/, así que el paquete va a release/. Los tests comprueban, ya con la
+      # versión estampada, que las tres versiones coinciden.
       build: >-
-        npm ci --ignore-scripts && npm run build &&
+        npm ci --ignore-scripts && npm run build && npm test &&
         mkdir -p release && npm pack --ignore-scripts --pack-destination release
       dist-dir: release
-      commit-assets: CHANGELOG.md package.json package-lock.json openclaw.plugin.json
+      commit-assets: CHANGELOG.md package.json package-lock.json openclaw.plugin.json src/families.ts

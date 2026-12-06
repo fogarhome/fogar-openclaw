@@ -45,6 +45,19 @@ npm test
 npm run build
 ```
 
+## Releases
+
+Las saca `.github/workflows/release.yml` (release común de `fogarhome/.github`) al mergear en `main`, según el tipo de commit: `feat:` sube la menor y `fix:` el parche; `docs:`, `ci:`, `chore:` y `test:` no sacan versión. La skill es producto: un cambio en `skills/` que deba llegar a OpenClaw va como `feat(skill):` o `fix(skill):`, no `docs(skill):`. La versión no se cambia a mano: la release la escribe en `package.json`, su lock, `openclaw.plugin.json` y `PLUGIN_VERSION` (`src/families.ts`), y un test comprueba que coinciden.
+
+Cada release sube `fogarhome-openclaw-plugin-fogar-<versión>.tgz` (de `npm pack`, con `dist/` dentro), `SHA256SUMS` y una attestation de procedencia. Para instalarla:
+
+```bash
+gh release download v<versión> -R fogarhome/fogar-openclaw
+sha256sum -c SHA256SUMS
+gh attestation verify fogarhome-openclaw-plugin-fogar-<versión>.tgz -R fogarhome/fogar-openclaw
+openclaw plugins install npm-pack:./fogarhome-openclaw-plugin-fogar-<versión>.tgz --force
+```
+
 ## Instalarlo a mano
 
 En la máquina de OpenClaw (si es producción, avisa antes a quien la administre). Repo: https://github.com/fogarhome/fogar-openclaw
