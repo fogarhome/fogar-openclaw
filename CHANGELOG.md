@@ -1,3 +1,11 @@
+# Changelog
+
+## [0.4.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.3.0...v0.4.0) (2026-12-06)
+
+### Features
+
+* familia ui (ui_show) para las superficies del chat de Fogar ([302789e](https://github.com/fogarhome/fogar-openclaw/commit/302789e99e8f5b349c1f9b10d07749a769e7976f))
+
 ## [0.3.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.2.1...v0.3.0) (2026-12-06)
 
 ### Features
