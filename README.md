@@ -54,7 +54,7 @@ Cada release sube `fogarhome-openclaw-plugin-fogar-<versión>.tgz` (de `npm pack
 ```bash
 gh release download v<versión> -R fogarhome/fogar-openclaw
 sha256sum -c SHA256SUMS
-gh attestation verify fogarhome-openclaw-plugin-fogar-<versión>.tgz -R fogarhome/fogar-openclaw
+gh attestation verify fogarhome-openclaw-plugin-fogar-<versión>.tgz -R fogarhome/fogar-openclaw --signer-repo fogarhome/.github
 openclaw plugins install npm-pack:./fogarhome-openclaw-plugin-fogar-<versión>.tgz --force
 ```
 
