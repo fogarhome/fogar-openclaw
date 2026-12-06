@@ -5,6 +5,9 @@ name: release
 on:
   push:
     branches: [main]
+  # Relanzar a mano desde Actions → release → Run workflow (solo main: el environment release lo exige).
+  # Un «Re-run» de una ejecución vieja usa el workflow común de entonces; esto usa el actual.
+  workflow_dispatch:
 
 permissions: {}
 
