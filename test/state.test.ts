@@ -84,6 +84,14 @@ describe("FogarState", () => {
       expect(names).not.toContain("tv_power");
     });
 
+    it("ui_show, as the gateway sends it, is offered in every Fogar conversation", () => {
+      const ui = tool("ui_show", { timeout_s: 5, level: "read" });
+      expect(state.setCatalog({ ...catalog, tools: [...catalog.tools, ui] })).toBe(true);
+      expect(state.toolsFor("agent:main:fogar-home").map((t) => t.name)).toContain("ui_show");
+      expect(state.toolsFor("agent:main:fogar-u1").map((t) => t.name)).toContain("ui_show");
+      expect(state.toolsFor("agent:main:telegram")).toEqual([]);
+    });
+
     it("unknown names from the gateway are ignored", () => {
       expect(state.setCatalog({ tools: [tool("ha_light")], audiences: {} })).toBe(true);
       expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);

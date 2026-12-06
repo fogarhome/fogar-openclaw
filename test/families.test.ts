@@ -20,7 +20,18 @@ describe("families", () => {
   it("tv has the 27 tools of fogar-tv, no duplicates", () => {
     expect(FAMILIES.tv).toHaveLength(27);
     expect(new Set(ALL_NAMES).size).toBe(ALL_NAMES.length);
-    expect(ALL_NAMES.every((n) => /^tv_[a-z_]+$/.test(n))).toBe(true);
+    expect(FAMILIES.tv.every((n) => /^tv_[a-z_]+$/.test(n))).toBe(true);
+  });
+
+  it("ui is the gateway's own family: only ui_show", () => {
+    expect(FAMILIES.ui).toEqual(["ui_show"]);
+  });
+
+  it("ships the fogar-ui skill", () => {
+    const skill = readFileSync(new URL("../skills/fogar-ui/SKILL.md", import.meta.url), "utf8");
+    expect(skill).toMatch(/^---\nname: fogar-ui\n/);
+    expect(skill).toContain("ui_show");
+    expect(skill).toContain("no es una autorización");
   });
 
   it("one version everywhere", () => {

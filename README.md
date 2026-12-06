@@ -16,6 +16,7 @@ Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos d
 - Sin una espera larga del gateway en los últimos 60 s, el plugin no ofrece nada y una llamada devuelve `fogar_unavailable`. Una llamada se abandona a `timeout_s + 5` s con `timeout`.
 - Los nombres de las herramientas van en `src/families.ts` (fuente única) y en `contracts.tools` de `openclaw.plugin.json` (un test comprueba que coinciden). Una herramienta nueva es una versión nueva del plugin.
 - Trae la skill `fogar-tv` (`skills/fogar-tv/SKILL.md`).
+- Familia `ui` (`ui_show`): superficies del chat (preguntas con botones, pasos, tarjetas). No la ofrece ningún aparato: la atiende el propio gateway, que solo la anuncia si el plugin la conoce. Skill `fogar-ui`.
 - Se recarga sin esperar a que acaben los turnos (`reload.turnHandover` en el manifiesto): cada turno se para en su siguiente paso del modelo y sigue con la versión nueva. La instancia vieja termina sus llamadas admitidas (una herramienta en curso y las esperas abiertas, ≤ 25 s) y al desmontarse (`onDispose`) cierra lo que quede con `fogar_unavailable`. La nueva hereda el último catálogo válido y la hora de la última espera (en memoria del proceso, `globalThis`), así que el turno sigue con sus herramientas. Tras reiniciar OpenClaw no hay nada que heredar y se usa `needCatalog`.
 
 ## Seguridad

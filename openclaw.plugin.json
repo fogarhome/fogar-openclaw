@@ -51,7 +51,8 @@
       "tv_activity",
       "tv_idle",
       "tv_admin_link",
-      "tv_events"
+      "tv_events",
+      "ui_show"
     ]
   }
 }

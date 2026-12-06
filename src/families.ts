@@ -5,6 +5,9 @@
  * comodines), así que una herramienta o familia nueva es una versión nueva del plugin. Un test
  * comprueba que el manifiesto coincide con esta lista. Las descripciones y los esquemas no van
  * aquí: llegan del aparato, por el gateway, en cada `fogar.catalog`.
+ *
+ * `ui` no la ofrece ningún aparato: la atiende el propio gateway (superficies de UI del chat,
+ * `fogar.ui`). Para el plugin es una familia más.
  */
 
 export const PLUGIN_VERSION = "0.3.0";
@@ -39,6 +42,7 @@ export const FAMILIES = {
     "tv_admin_link",
     "tv_events",
   ],
+  ui: ["ui_show"],
 } as const satisfies Record<string, readonly string[]>;
 
 export const ALL_NAMES: string[] = Object.values(FAMILIES).flat();

@@ -2,3 +2,5 @@ node_modules/
 dist/
 release/
 *.tgz
+# Temporales de los agentes de OpenClaw (caché de compilación de node, etc.)
+.openclaw/
