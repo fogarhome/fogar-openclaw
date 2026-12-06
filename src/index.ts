@@ -27,7 +27,7 @@ import { FogarState, type CatalogTool } from "./state.js";
 type Api = Pick<
   OpenClawPluginApi,
   "registerGatewayMethod" | "registerTool" | "registerService" | "pluginConfig"
->;
+> & { lifecycle?: { onDispose?: (dispose: () => void | Promise<void>) => () => void } };
 type Handler = Parameters<Api["registerGatewayMethod"]>[1];
 
 const SCOPE = { scope: "operator.write" } as const;
@@ -112,7 +112,9 @@ export function registerFogar(api: Api): FogarState {
 
   api.registerGatewayMethod(
     "fogar.nextCall",
-    onlyGateway(deviceId, ({ params, signal }) => state.nextCall(params?.waitMs, signal)),
+    onlyGateway(deviceId, ({ params, signal }) =>
+      state.nextCall(params?.waitMs, signal, params?.catalogAware === true),
+    ),
     SCOPE,
   );
 
@@ -142,7 +144,10 @@ export function registerFogar(api: Api): FogarState {
 
   // Al parar o recargar el plugin: suelta las esperas y cierra las llamadas abiertas. El estado
   // sigue usable si OpenClaw vuelve a arrancar el servicio (rollback): start no hace nada.
+  // `onDispose` es lo que pide `reload.turnHandover` (la instancia vieja se desmonta tras sus
+  // llamadas admitidas); `close` es idempotente, así que no importa cuál llegue primero.
   api.registerService({ id: "fogar", start() {}, stop: () => state.close() });
+  api.lifecycle?.onDispose?.(() => state.close());
 
   return state;
 }

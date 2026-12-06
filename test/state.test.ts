@@ -408,4 +408,50 @@ describe("FogarState", () => {
     await expect(state.call(req(), 20, ctl.signal)).rejects.toThrow();
     expect(state.queued()).toBe(0);
   });
+
+  describe("a new instance asks a catalogAware gateway for its catalog (reload handover)", () => {
+    it("the first poll without a catalog answers at once with needCatalog", async () => {
+      expect(await state.nextCall(MAX_WAIT_MS, undefined, true)).toEqual({ call: null, needCatalog: true });
+    });
+
+    it("later polls wait as usual but keep the flag: a rejected catalog never loops", async () => {
+      await state.nextCall(MAX_WAIT_MS, undefined, true);
+      expect(state.setCatalog({ tools: "no" })).toBe(false);
+      let done = false;
+      const poll = state.nextCall(MAX_WAIT_MS, undefined, true).then((r) => ((done = true), r));
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await poll).toEqual({ call: null, needCatalog: true });
+    });
+
+    it("once the catalog arrives the flag is gone", async () => {
+      await state.nextCall(MAX_WAIT_MS, undefined, true);
+      expect(state.setCatalog(catalog)).toBe(true);
+      const poll = state.nextCall(MAX_WAIT_MS, undefined, true);
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+      expect(await poll).toEqual({ call: null });
+    });
+
+    it("a gateway that does not say catalogAware sees exactly what it saw before", async () => {
+      const poll = state.nextCall(MAX_WAIT_MS);
+      let done = false;
+      void poll.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+      expect(await poll).toEqual({ call: null });
+    });
+
+    it("close is idempotent (onDispose and the service stop may both run)", async () => {
+      state.setCatalog(catalog);
+      const poll = openPoll(state);
+      const pending = state.call(req(), 20);
+      const { call } = await poll;
+      state.close();
+      state.close();
+      expect(await pending).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect(state.result({ callId: call!.callId, ok: true })).toBe("unknown");
+    });
+  });
 });

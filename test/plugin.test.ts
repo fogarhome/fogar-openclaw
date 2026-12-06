@@ -20,8 +20,10 @@ function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }
   const methods = new Map<string, { handler: Handler; opts: Record<string, unknown> }>();
   const tools: { factory: (ctx: Record<string, unknown>) => unknown; opts: Record<string, unknown> }[] = [];
   const services: { id: string; start: () => void; stop?: () => void }[] = [];
+  const disposers: (() => void)[] = [];
   const api = {
     pluginConfig,
+    lifecycle: { onDispose: (fn: () => void) => (disposers.push(fn), () => undefined) },
     registerGatewayMethod: (name: string, handler: Handler, opts: Record<string, unknown>) =>
       methods.set(name, { handler, opts }),
     registerTool: (factory: (ctx: Record<string, unknown>) => unknown, opts: Record<string, unknown>) =>
@@ -44,7 +46,7 @@ function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }
     });
     return responded ?? [true, value];
   };
-  return { api, methods, tools, services, call };
+  return { api, methods, tools, services, disposers, call };
 }
 
 const catalog = {
@@ -101,6 +103,36 @@ describe("plugin fogar", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("onDispose closes the state too (reload handover), and a later service stop is harmless", async () => {
+    vi.useFakeTimers();
+    try {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      expect(f.disposers).toHaveLength(1);
+      await f.call("fogar.catalog", catalog);
+      const poll = f.call("fogar.nextCall", { waitMs: 55_000 });
+      const [tool] = f.tools[0].factory({ sessionKey: "agent:main:fogar-home" }) as {
+        execute: (id: string, params: unknown) => Promise<{ details: unknown }>;
+      }[];
+      const running = tool.execute("tc1", {});
+      await poll;
+      f.disposers[0]();
+      f.services[0].stop!();
+      expect((await running).details).toEqual({ ok: false, error: "fogar_unavailable" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("nextCall passes catalogAware through: a fresh instance asks for its catalog", async () => {
+    const f = fakeApi();
+    state = registerFogar(f.api as never);
+    expect(await f.call("fogar.nextCall", { waitMs: 55_000, catalogAware: true })).toEqual([
+      true,
+      { call: null, needCatalog: true },
+    ]);
   });
 
   it("hello says version and families", async () => {
