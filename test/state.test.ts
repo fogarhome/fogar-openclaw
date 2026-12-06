@@ -216,7 +216,8 @@ describe("FogarState", () => {
     expect(await pending).toEqual({ ok: true, result: 1 });
   });
 
-  it("nextCall caps waitMs at 55 s", async () => {
+  it("nextCall caps waitMs at MAX_WAIT_MS (25 s: fits OpenClaw's 60 s reload drain)", async () => {
+    expect(MAX_WAIT_MS).toBeLessThanOrEqual(25_000);
     const poll = state.nextCall(10 * 60_000);
     let done = false;
     void poll.then(() => (done = true));
@@ -407,5 +408,86 @@ describe("FogarState", () => {
     ctl.abort();
     await expect(state.call(req(), 20, ctl.signal)).rejects.toThrow();
     expect(state.queued()).toBe(0);
+  });
+
+  describe("a new instance asks a catalogAware gateway for its catalog (reload handover)", () => {
+    it("the first poll without a catalog answers at once with needCatalog", async () => {
+      expect(await state.nextCall(MAX_WAIT_MS, undefined, true)).toEqual({ call: null, needCatalog: true });
+    });
+
+    it("later polls wait as usual but keep the flag: a rejected catalog never loops", async () => {
+      await state.nextCall(MAX_WAIT_MS, undefined, true);
+      expect(state.setCatalog({ tools: "no" })).toBe(false);
+      let done = false;
+      const poll = state.nextCall(MAX_WAIT_MS, undefined, true).then((r) => ((done = true), r));
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await poll).toEqual({ call: null, needCatalog: true });
+    });
+
+    it("once the catalog arrives the flag is gone", async () => {
+      await state.nextCall(MAX_WAIT_MS, undefined, true);
+      expect(state.setCatalog(catalog)).toBe(true);
+      const poll = state.nextCall(MAX_WAIT_MS, undefined, true);
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+      expect(await poll).toEqual({ call: null });
+    });
+
+    it("a gateway that does not say catalogAware sees exactly what it saw before", async () => {
+      const poll = state.nextCall(MAX_WAIT_MS);
+      let done = false;
+      void poll.then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+      expect(await poll).toEqual({ call: null });
+    });
+
+    it("a queued call goes out at once, flagged", async () => {
+      await state.nextCall(0); // el gateway está vivo: la llamada se encola
+      void state.call(req(), 20).catch(() => undefined);
+      const r = await state.nextCall(MAX_WAIT_MS, undefined, true);
+      expect(r.call?.tool).toBe("tv_state");
+      expect(r.needCatalog).toBe(true);
+    });
+
+    it("an aborted poll does not spend the immediate ask", async () => {
+      const ctl = new AbortController();
+      ctl.abort();
+      await state.nextCall(MAX_WAIT_MS, ctl.signal, true);
+      expect(await state.nextCall(MAX_WAIT_MS, undefined, true)).toEqual({ call: null, needCatalog: true });
+    });
+
+    it("carry: a new instance starts with the last valid catalog and poll time", () => {
+      const carry = {};
+      const first = new FogarState(carry);
+      expect(first.setCatalog(catalog)).toBe(true);
+      void first.nextCall(0);
+      first.close();
+      const second = new FogarState(carry);
+      expect(second.toolsFor("agent:main:fogar-home").map((t) => t.name)).toEqual(["tv_state", "tv_toast"]);
+      second.close();
+    });
+
+    it("carry: a rejected catalog never replaces the carried one", () => {
+      const carry: { catalog?: unknown } = {};
+      const first = new FogarState(carry);
+      first.setCatalog(catalog);
+      first.setCatalog({ tools: "no" });
+      expect(carry.catalog).toBe(catalog);
+      first.close();
+    });
+
+    it("close is idempotent (onDispose and the service stop may both run)", async () => {
+      state.setCatalog(catalog);
+      const poll = openPoll(state);
+      const pending = state.call(req(), 20);
+      const { call } = await poll;
+      state.close();
+      state.close();
+      expect(await pending).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect(state.result({ callId: call!.callId, ok: true })).toBe("unknown");
+    });
   });
 });

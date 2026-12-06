@@ -11,6 +11,9 @@ describe("families", () => {
     expect(manifest.id).toBe("fogar");
     expect(manifest.contracts.tools).toEqual(ALL_NAMES);
     expect(manifest.activation.onStartup).toBe(true);
+    // Recarga sin esperar a que acaben los turnos: si falta, OpenClaw no puede cambiar el plugin
+    // mientras haya un turno de agente en marcha (2026-12-06).
+    expect(manifest.reload).toEqual({ turnHandover: true });
     expect(pkg.openclaw.extensions).toEqual(["./dist/index.js"]);
   });
 

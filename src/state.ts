@@ -12,12 +12,19 @@
  * - Cada llamada se resuelve una sola vez; un `fogar.result` de una llamada desconocida,
  *   cerrada o vencida se rechaza.
  * - Argumentos y resultados nunca salen de aquí a un log: este módulo no registra nada.
+ * - Recarga (`reload.turnHandover`): el catálogo y la última espera pasan a la instancia nueva por
+ *   `Carry` (memoria del proceso, no del módulo), para que un turno que sigue en la versión nueva
+ *   no se quede sin herramientas. Si aún así no hay catálogo (arranque en frío), a un gateway que
+ *   lo entiende (`catalogAware`) se le pide con `needCatalog: true` en `fogar.nextCall`: la primera
+ *   vez en el acto, después solo marcando cada respuesta (un catálogo rechazado no hace bucle).
+ * - Cada espera dura ≤ MAX_WAIT_MS (25 s): una espera abierta es trabajo admitido y OpenClaw la
+ *   deja acabar antes de desmontar la instancia vieja, dentro de un plazo de 60 s.
  */
 
 import { randomUUID } from "node:crypto";
 import { ALL_NAMES } from "./families.js";
 
-export const MAX_WAIT_MS = 55_000;
+export const MAX_WAIT_MS = 25_000;
 export const OFFLINE_AFTER_MS = 60_000;
 export const ABANDON_GRACE_MS = 5_000;
 // Topes de lo que manda el gateway (él manda ≤ 64 herramientas por aparato y ≤ 200 audiencias):
@@ -113,7 +120,20 @@ function unref(timer: ReturnType<typeof setTimeout>) {
   return timer;
 }
 
+/** Lo que pasa de una instancia a la siguiente al recargar: el último catálogo válido (tal cual
+ * llegó, se vuelve a validar) y la hora de la última espera. Sin secretos: nombres, esquemas y
+ * claves de sesión. */
+export interface Carry {
+  catalog?: unknown;
+  lastPollAt?: number;
+}
+
 export class FogarState {
+  constructor(private readonly carry: Carry = {}) {
+    if (carry.catalog !== undefined && !this.setCatalog(carry.catalog)) delete carry.catalog;
+    if (typeof carry.lastPollAt === "number") this.lastPollAt = carry.lastPollAt;
+  }
+
   private tools: CatalogTool[] = [];
   private audiences = new Map<string, string>();
   private queue: QueuedCall[] = [];
@@ -121,6 +141,8 @@ export class FogarState {
   private pending = new Map<string, Pending>();
   private lastPollAt = Number.NEGATIVE_INFINITY;
   private offlineTimer: ReturnType<typeof setTimeout> | undefined;
+  private hasCatalog = false;
+  private askedCatalog = false;
 
   // --- lado del gateway ------------------------------------------------------------------
 
@@ -145,20 +167,32 @@ export class FogarState {
     }
     this.tools = tools;
     this.audiences = audiences;
+    this.hasCatalog = true;
+    this.carry.catalog = params;
     return true;
   }
 
-  /** `fogar.nextCall`: la primera llamada de la cola, o espera hasta `waitMs` (≤ 55 s). */
-  nextCall(waitMs: unknown, signal?: AbortSignal): Promise<{ call: QueuedCall | null }> {
+  /** `fogar.nextCall`: la primera llamada de la cola, o espera hasta `waitMs` (≤ 25 s). Con
+   * `catalogAware`, añade `needCatalog: true` mientras esta instancia no tenga catálogo. */
+  nextCall(
+    waitMs: unknown,
+    signal?: AbortSignal,
+    catalogAware = false,
+  ): Promise<{ call: QueuedCall | null; needCatalog?: true }> {
     const wait =
       typeof waitMs === "number" && Number.isFinite(waitMs)
         ? Math.min(Math.max(waitMs, 0), MAX_WAIT_MS)
         : MAX_WAIT_MS;
-    this.lastPollAt = Date.now();
+    this.notePoll();
+    const reply = (call: QueuedCall | null) =>
+      catalogAware && !this.hasCatalog ? { call, needCatalog: true as const } : { call };
     const next = this.queue.shift();
-    if (next) return Promise.resolve({ call: next });
-    if (wait === 0 || signal?.aborted || this.waiters.length >= MAX_WAITERS) {
-      return Promise.resolve({ call: null });
+    if (next) return Promise.resolve(reply(next));
+    // Una petición ya cortada no gasta el aviso: su respuesta no llegaría a nadie.
+    const askNow = catalogAware && !this.hasCatalog && !this.askedCatalog && !signal?.aborted;
+    if (askNow) this.askedCatalog = true;
+    if (askNow || wait === 0 || signal?.aborted || this.waiters.length >= MAX_WAITERS) {
+      return Promise.resolve(reply(null));
     }
 
     return new Promise((resolve) => {
@@ -169,10 +203,10 @@ export class FogarState {
         clearTimeout(timer);
         signal?.removeEventListener("abort", onAbort);
         this.waiters = this.waiters.filter((w) => w !== waiter);
-        this.lastPollAt = Date.now();
+        this.notePoll();
         if (lost && this.waiters.length === 0) this.gatewayLost();
         else if (this.waiters.length === 0) this.armOfflineTimer();
-        resolve({ call });
+        resolve(reply(call));
       };
       const onAbort = () => finish(null, true);
       const waiter: Waiter = { deliver: (call) => finish(call) };
@@ -279,8 +313,14 @@ export class FogarState {
 
   // --- interno ---------------------------------------------------------------------------
 
+  private notePoll() {
+    this.lastPollAt = Date.now();
+    this.carry.lastPollAt = this.lastPollAt;
+  }
+
   private gatewayLost() {
     this.lastPollAt = Number.NEGATIVE_INFINITY;
+    this.carry.lastPollAt = this.lastPollAt;
     this.drainQueue();
   }
 
