@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import entry, { CARRY_KEY, registerFogar } from "../src/index.js";
+import entry, { APPROVAL_TIMEOUT_MS, CAPABILITIES, CARRY_KEY, registerFogar } from "../src/index.js";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "../src/families.js";
 import { FogarState } from "../src/state.js";
 
@@ -21,8 +21,11 @@ function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }
   const tools: { factory: (ctx: Record<string, unknown>) => unknown; opts: Record<string, unknown> }[] = [];
   const services: { id: string; start: () => void; stop?: () => void }[] = [];
   const disposers: (() => void)[] = [];
+  type Hook = (event: Record<string, unknown>, ctx: Record<string, unknown>) => unknown;
+  const hooks: { name: string; handler: Hook; opts: Record<string, unknown> }[] = [];
   const api = {
     pluginConfig,
+    on: (name: string, handler: Hook, opts: Record<string, unknown>) => hooks.push({ name, handler, opts }),
     lifecycle: { onDispose: (fn: () => void) => (disposers.push(fn), () => undefined) },
     registerGatewayMethod: (name: string, handler: Handler, opts: Record<string, unknown>) =>
       methods.set(name, { handler, opts }),
@@ -46,7 +49,7 @@ function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }
     });
     return responded ?? [true, value];
   };
-  return { api, methods, tools, services, disposers, call };
+  return { api, methods, tools, services, disposers, hooks, call };
 }
 
 const catalog = {
@@ -157,8 +160,83 @@ describe("plugin fogar", () => {
     state = registerFogar(f.api as never);
     expect(await f.call("fogar.hello", {})).toEqual([
       true,
-      { version: PLUGIN_VERSION, families: FAMILIES },
+      { version: PLUGIN_VERSION, families: FAMILIES, capabilities: CAPABILITIES },
     ]);
+    expect(CAPABILITIES).toContain("sensitive_approval");
+  });
+
+  describe("sensitive tools ask for approval before they run", () => {
+    const home = "agent:main:fogar-home";
+    const withLevels = (levels: Record<string, string>) => ({
+      tools: Object.entries(levels).map(([name, level]) => ({
+        ...catalog.tools[0],
+        name,
+        description: `${name} desc`,
+        level,
+      })),
+      audiences: catalog.audiences,
+    });
+    async function setUp(levels: Record<string, string>) {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      await f.call("fogar.catalog", withLevels(levels));
+      void f.call("fogar.nextCall", { waitMs: 0 });
+      const [hook] = f.hooks;
+      return { f, hook: hook! };
+    }
+
+    it("registers one before_tool_call hook limited to Fogar's tool names", async () => {
+      const { f, hook } = await setUp({ tv_state: "read" });
+      expect(f.hooks).toHaveLength(1);
+      expect(hook.name).toBe("before_tool_call");
+      expect(hook.opts.matcher).toEqual(ALL_NAMES);
+    });
+
+    it("a sensitive tool: critical approval, once or deny, with the device's description and no args", async () => {
+      const { f, hook } = await setUp({ tv_screenshot: "sensitive", tv_state: "read" });
+      const offered = f.tools[0].factory({ sessionKey: home }) as { name: string }[];
+      expect(offered.map((t) => t.name)).toEqual(["tv_screenshot", "tv_state"]);
+      const result = hook.handler(
+        { toolName: "tv_screenshot", params: { secret: "pin-1234" }, toolCallId: "tc1" },
+        { sessionKey: home },
+      ) as { requireApproval: Record<string, unknown> };
+      expect(result.requireApproval).toEqual({
+        title: "Fogar: tv_screenshot",
+        description: "tv_screenshot desc",
+        severity: "critical",
+        allowedDecisions: ["allow-once", "deny"],
+        timeoutMs: APPROVAL_TIMEOUT_MS,
+      });
+      expect(JSON.stringify(result)).not.toContain("pin-1234");
+    });
+
+    it("read/operate tools, a tool not offered to that session and manage ones: no decision", async () => {
+      const { hook } = await setUp({ tv_state: "read", tv_toast: "operate", tv_key: "manage" });
+      for (const [toolName, sessionKey] of [
+        ["tv_state", home],
+        ["tv_toast", home],
+        ["tv_key", home],
+        ["tv_screenshot", home],
+        ["tv_state", "agent:main:other"],
+      ]) {
+        expect(hook.handler({ toolName, params: {} }, { sessionKey })).toBeUndefined();
+      }
+    });
+
+    it("title and description stay within OpenClaw's limits", async () => {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      await f.call("fogar.catalog", {
+        tools: [{ ...catalog.tools[0], name: "tv_screenshot", description: "x".repeat(2000), level: "sensitive" }],
+        audiences: catalog.audiences,
+      });
+      void f.call("fogar.nextCall", { waitMs: 0 });
+      const r = f.hooks[0]!.handler({ toolName: "tv_screenshot", params: {} }, { sessionKey: home }) as {
+        requireApproval: { title: string; description: string };
+      };
+      expect(r.requireApproval.title.length).toBeLessThanOrEqual(80);
+      expect(r.requireApproval.description.length).toBeLessThanOrEqual(512);
+    });
   });
 
   it("bad catalog and bad result answer with an SDK error code and a stable reason", async () => {

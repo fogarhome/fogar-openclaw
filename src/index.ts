@@ -12,6 +12,11 @@
  * config (`gatewayDeviceId`) y cada petición se compara con `client.connect.device.id`, que
  * OpenClaw verifica en el handshake (deriva de la clave pública y va firmado). Sin config,
  * todo se rechaza y no se ofrece ninguna herramienta.
+ *
+ * Sensitive tools (a lock, the alarm): offered to the agent, but before one runs the
+ * `before_tool_call` hook asks OpenClaw for a native approval (`plugin.approval.*`), which the
+ * Fogar gateway brings to the chat. The gateway runs the call only if a person approved it, as that
+ * person; the plugin never authorises anything.
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -26,12 +31,34 @@ import { FogarState, type CatalogTool, type Carry } from "./state.js";
 
 type Api = Pick<
   OpenClawPluginApi,
-  "registerGatewayMethod" | "registerTool" | "registerService" | "pluginConfig"
+  "registerGatewayMethod" | "registerTool" | "registerService" | "pluginConfig" | "on"
 > & { lifecycle?: { onDispose?: (dispose: () => void | Promise<void>) => () => void } };
 type Handler = Parameters<Api["registerGatewayMethod"]>[1];
 
 const SCOPE = { scope: "operator.write" } as const;
 const DEVICE_ID = /^[0-9a-f]{64}$/;
+/** What this plugin can do beyond its families; the gateway sends `sensitive` tools only with it. */
+export const CAPABILITIES = ["sensitive_approval"] as const;
+// OpenClaw caps an approval title at 80 and its description at 512 characters.
+const TITLE_MAX = 80;
+const DESCRIPTION_MAX = 500;
+export const APPROVAL_TIMEOUT_MS = 120_000;
+
+/** The approval OpenClaw asks for before a `sensitive` tool runs. Name and description come from
+ * the device's catalog; the call's arguments are never shown (they may be private). */
+export function approvalFor(spec: CatalogTool) {
+  return {
+    title: `Fogar: ${spec.name}`.slice(0, TITLE_MAX),
+    // User-facing (es) fallback.
+    description: (spec.description.trim() || "Una acción sensible de un aparato de Fogar.").slice(
+      0,
+      DESCRIPTION_MAX,
+    ),
+    severity: "critical" as const,
+    allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
+    timeoutMs: APPROVAL_TIMEOUT_MS,
+  };
+}
 
 /** El id de dispositivo del gateway de la config, o undefined si falta o no es válido. */
 function gatewayDeviceId(config: Record<string, unknown> | undefined): string | undefined {
@@ -105,7 +132,7 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
 
   api.registerGatewayMethod(
     "fogar.hello",
-    onlyGateway(deviceId, () => ({ version: PLUGIN_VERSION, families: FAMILIES })),
+    onlyGateway(deviceId, () => ({ version: PLUGIN_VERSION, families: FAMILIES, capabilities: CAPABILITIES })),
     SCOPE,
   );
 
@@ -150,6 +177,19 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
     return tools.length ? tools.map((spec) => makeTool(state, spec, ctx)) : null;
   };
   api.registerTool(factory, { names: ALL_NAMES, workspaceAccess: false });
+
+  // A `sensitive` tool waits for a person's approval before it runs. If the tool is no longer offered
+  // to this session there is nothing to ask: `execute` fails on its own and the gateway refuses any
+  // `sensitive` call that no approval backs.
+  api.on(
+    "before_tool_call",
+    (event, ctx) => {
+      const spec = state.toolFor(ctx.sessionKey, event.toolName);
+      if (spec?.level !== "sensitive") return undefined;
+      return { requireApproval: approvalFor(spec) };
+    },
+    { matcher: ALL_NAMES as [string, ...string[]] }, // never empty: families.ts has tools
+  );
 
   // Al parar o recargar el plugin: suelta las esperas y cierra las llamadas abiertas. El estado
   // sigue usable si OpenClaw vuelve a arrancar el servicio (rollback): start no hace nada.

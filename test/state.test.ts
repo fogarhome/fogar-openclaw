@@ -117,7 +117,7 @@ describe("FogarState", () => {
       expect(offered({ tv_state: "read", tv_toast: "operate" })).toEqual(["tv_state", "tv_toast"]);
     });
 
-    it("sensitive, manage and unknown levels → never offered (fail closed)", () => {
+    it("sensitive is offered (behind an approval); manage and unknown levels never (fail closed)", () => {
       expect(
         offered({
           tv_state: "read",
@@ -128,18 +128,30 @@ describe("FogarState", () => {
           tv_click_at: 3,
           tv_close: null,
         }),
-      ).toEqual(["tv_state"]);
+      ).toEqual(["tv_state", "tv_screenshot"]);
     });
 
-    it("a sensitive entry does not hide a later operate one of the same name", () => {
+    it("a manage entry does not hide a later operate one of the same name", () => {
       expect(
         state.setCatalog({
-          tools: [tool("tv_state", { level: "sensitive" }), tool("tv_state", { level: "operate" })],
+          tools: [tool("tv_state", { level: "manage" }), tool("tv_state", { level: "operate" })],
           audiences: catalog.audiences,
         }),
       ).toBe(true);
       void openPoll(state);
-      expect(state.toolsFor(home)).toHaveLength(1);
+      expect(state.toolsFor(home).map((t) => t.level)).toEqual(["operate"]);
+    });
+
+    it("toolFor: the tool as offered to that session, or nothing", () => {
+      state.setCatalog({
+        tools: [tool("tv_state", { level: "sensitive" }), tool("tv_key", { level: "manage" })],
+        audiences: catalog.audiences,
+      });
+      void openPoll(state);
+      expect(state.toolFor(home, "tv_state")?.level).toBe("sensitive");
+      expect(state.toolFor(home, "tv_key")).toBeUndefined();
+      expect(state.toolFor("agent:main:other", "tv_state")).toBeUndefined();
+      expect(state.toolFor(undefined, "tv_state")).toBeUndefined();
     });
   });
 
