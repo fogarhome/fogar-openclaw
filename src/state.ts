@@ -41,8 +41,9 @@ const CODE = /^[a-z_]{1,64}$/;
  * que no es ninguno de los cuatro. Sin `level` (gateway ≤ 5.3) la herramienta se ofrece como antes. */
 export type ToolLevel = "read" | "operate" | "sensitive" | "manage";
 const LEVELS: ReadonlySet<string> = new Set<ToolLevel>(["read", "operate", "sensitive", "manage"]);
-/** Lo máximo que se ofrece al agente: nunca pasa de `operate`. */
-const AGENT_LEVELS: ReadonlySet<string> = new Set<ToolLevel>(["read", "operate"]);
+/** The most the agent is offered. `sensitive` only behind a human approval (`before_tool_call` in
+ * `index.ts`; the gateway also refuses it without one). Never `manage` nor an unknown level. */
+const AGENT_LEVELS: ReadonlySet<string> = new Set<ToolLevel>(["read", "operate", "sensitive"]);
 
 export interface CatalogTool {
   name: string;
@@ -242,9 +243,9 @@ export class FogarState {
     return this.waiters.length > 0 || Date.now() - this.lastPollAt <= OFFLINE_AFTER_MS;
   }
 
-  /** Lo que ve el agente en una conversación: nada sin gateway o sin audiencia conocida, y
-   * nunca una herramienta por encima de `operate` (o de nivel desconocido). Un
-   * nombre repetido se ofrece una vez (la primera que vale): OpenClaw no admite dos iguales. */
+  /** What the agent sees in a conversation: nothing without a gateway or a known audience, never
+   * `manage` or an unknown level, and `sensitive` only with approval (see `AGENT_LEVELS`). A repeated
+   * name is offered once (the first valid one): OpenClaw does not accept two with the same name. */
   toolsFor(sessionKey: string | undefined): CatalogTool[] {
     if (!sessionKey || !this.gatewayAlive()) return [];
     const audience = this.audiences.get(sessionKey);
@@ -252,12 +253,17 @@ export class FogarState {
     const seen = new Set<string>();
     return this.tools.filter((t) => {
       if (!t.online || (t.visibility !== "household" && t.visibility !== audience)) return false;
-      // Techo `operate` del agente (ADR authz §2.4): `sensitive`, `manage` y lo desconocido, no.
+      // The agent's ceiling (ADR authz §2.4): `manage` and unknown levels, never.
       if (t.level !== undefined && !AGENT_LEVELS.has(t.level)) return false;
       if (seen.has(t.name)) return false;
       seen.add(t.name);
       return true;
     });
+  }
+
+  /** The tool `name` as offered to `sessionKey` right now, or undefined (`before_tool_call`). */
+  toolFor(sessionKey: string | undefined, name: string): CatalogTool | undefined {
+    return this.toolsFor(sessionKey).find((t) => t.name === name);
   }
 
   /** Encola una llamada y espera su resultado. Abandona a `timeoutS` + 5 s. Si `signal`
