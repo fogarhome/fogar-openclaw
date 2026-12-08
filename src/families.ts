@@ -1,13 +1,13 @@
 /**
- * Fuente única de los nombres de herramientas que conoce el plugin, por familia.
+ * Single source of the tool names the plugin knows, by family.
  *
- * OpenClaw exige declarar cada nombre en `contracts.tools` de `openclaw.plugin.json` (sin
- * comodines), así que una herramienta o familia nueva es una versión nueva del plugin. Un test
- * comprueba que el manifiesto coincide con esta lista. Las descripciones y los esquemas no van
- * aquí: llegan del aparato, por el gateway, en cada `fogar.catalog`.
+ * OpenClaw requires every name in `contracts.tools` of `openclaw.plugin.json` (no wildcards), so a
+ * new tool or family is a new plugin version. A test checks that the manifest matches this list.
+ * Descriptions and schemas are not here: they come from the device, through the gateway, in every
+ * `fogar.catalog`.
  *
- * `ui` no la ofrece ningún aparato: la atiende el propio gateway (superficies de UI del chat,
- * `fogar.ui`). Para el plugin es una familia más.
+ * No device offers `ha`: the gateway itself serves it (Home Assistant). To the plugin it is one more
+ * family; its tools carry `check` in the catalog (the gateway decides every call).
  */
 
 export const PLUGIN_VERSION = "0.5.0";
@@ -42,7 +42,7 @@ export const FAMILIES = {
     "tv_admin_link",
     "tv_events",
   ],
-  ui: ["ui_show"],
+  ha: ["ha_overview", "ha_search", "ha_act"],
 } as const satisfies Record<string, readonly string[]>;
 
 export const ALL_NAMES: string[] = Object.values(FAMILIES).flat();

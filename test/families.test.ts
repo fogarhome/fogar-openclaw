@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "../src/families.js";
 
@@ -23,15 +23,12 @@ describe("families", () => {
     expect(FAMILIES.tv.every((n) => /^tv_[a-z_]+$/.test(n))).toBe(true);
   });
 
-  it("ui is the gateway's own family: only ui_show", () => {
-    expect(FAMILIES.ui).toEqual(["ui_show"]);
-  });
-
-  it("ships the fogar-ui skill", () => {
-    const skill = readFileSync(new URL("../skills/fogar-ui/SKILL.md", import.meta.url), "utf8");
-    expect(skill).toMatch(/^---\nname: fogar-ui\n/);
-    expect(skill).toContain("ui_show");
-    expect(skill).toContain("no es una autorización");
+  it("ha is the gateway's own family; ui_show is gone", () => {
+    expect(FAMILIES.ha).toEqual(["ha_overview", "ha_search", "ha_act"]);
+    expect(FAMILIES).not.toHaveProperty("ui");
+    expect(ALL_NAMES).not.toContain("ui_show");
+    expect(manifest.contracts.tools).not.toContain("ui_show");
+    expect(existsSync(new URL("../skills/fogar-ui", import.meta.url))).toBe(false);
   });
 
   it("one version everywhere", () => {

@@ -17,6 +17,11 @@
  * `before_tool_call` hook asks OpenClaw for a native approval (`plugin.approval.*`), which the
  * Fogar gateway brings to the chat. The gateway runs the call only if a person approved it, as that
  * person; the plugin never authorises anything.
+ *
+ * Checked tools (`check: true` in the catalog, e.g. `ha_act`): `before_tool_call` asks the gateway
+ * first, through the same queue (`kind: "check"`), and the gateway answers allow, approval or deny
+ * for that very call. Anything but a clear allow or approval blocks the call. A tool with both
+ * `check` and `sensitive` follows the check: the gateway's answer already includes the approval.
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -27,7 +32,7 @@ import type {
   OpenClawPluginToolFactory,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "./families.js";
-import { FogarState, type CatalogTool, type Carry } from "./state.js";
+import { FogarState, type CallOutcome, type CatalogTool, type Carry } from "./state.js";
 
 type Api = Pick<
   OpenClawPluginApi,
@@ -38,11 +43,13 @@ type Handler = Parameters<Api["registerGatewayMethod"]>[1];
 const SCOPE = { scope: "operator.write" } as const;
 const DEVICE_ID = /^[0-9a-f]{64}$/;
 /** What this plugin can do beyond its families; the gateway sends `sensitive` tools only with it. */
-export const CAPABILITIES = ["sensitive_approval"] as const;
+export const CAPABILITIES = ["sensitive_approval", "call_check"] as const;
 // OpenClaw caps an approval title at 80 and its description at 512 characters.
 const TITLE_MAX = 80;
-const DESCRIPTION_MAX = 500;
+const DESCRIPTION_MAX = 512;
 export const APPROVAL_TIMEOUT_MS = 120_000;
+const REASON_MAX = 200;
+const BLOCK_REASON = "Fogar did not allow this action.";
 
 /** The approval OpenClaw asks for before a `sensitive` tool runs. Name and description come from
  * the device's catalog; the call's arguments are never shown (they may be private). */
@@ -58,6 +65,40 @@ export function approvalFor(spec: CatalogTool) {
     allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
     timeoutMs: APPROVAL_TIMEOUT_MS,
   };
+}
+
+/** Gateway text shown in an approval: control, format and bidi characters become spaces (the
+ * description keeps its line breaks), then it is cut by code point so no character is split. */
+export function clean(v: unknown, max: number, keepNewlines: boolean): string {
+  if (typeof v !== "string") return "";
+  const flat = keepNewlines ? v.replace(/[^\P{C}\n]/gu, " ") : v.replace(/\p{C}/gu, " ");
+  return Array.from(flat.trim()).slice(0, max).join("").trim();
+}
+
+/** What the `before_tool_call` hook returns for a checked call: the gateway's decision, or a block.
+ * Only a well-formed `allow`, `approval` or `deny` is believed; every other outcome (error, timeout,
+ * gateway offline, odd shape) blocks. The call's arguments never leave through here. */
+function decide(outcome: CallOutcome, tool: string) {
+  const r = outcome.ok ? outcome.result : undefined;
+  const d = typeof r === "object" && r !== null && !Array.isArray(r) ? (r as Record<string, unknown>) : {};
+  if (d.decision === "allow") return undefined;
+  if (d.decision === "approval") {
+    return {
+      requireApproval: {
+        title: clean(d.title, TITLE_MAX, false) || `Fogar: ${tool}`.slice(0, TITLE_MAX),
+        // User-facing (es) fallback.
+        description:
+          clean(d.description, DESCRIPTION_MAX, true) || "Una acción de Fogar que necesita tu aprobación.",
+        severity: "critical" as const,
+        allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
+        timeoutMs: APPROVAL_TIMEOUT_MS,
+      },
+    };
+  }
+  // The gateway's reason is shown to the agent only if it is short, single-line text.
+  const reason = d.decision === "deny" && typeof d.reason === "string" ? d.reason.trim() : "";
+  const safe = reason.length > 0 && reason.length <= REASON_MAX && !/\p{C}/u.test(reason);
+  return { block: true as const, blockReason: safe ? reason : BLOCK_REASON };
 }
 
 /** El id de dispositivo del gateway de la config, o undefined si falta o no es válido. */
@@ -178,14 +219,35 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
   };
   api.registerTool(factory, { names: ALL_NAMES, workspaceAccess: false });
 
-  // A `sensitive` tool waits for a person's approval before it runs. If the tool is no longer offered
-  // to this session there is nothing to ask: `execute` fails on its own and the gateway refuses any
-  // `sensitive` call that no approval backs.
+  // A `sensitive` tool waits for a person's approval before it runs; a `check` tool asks the gateway
+  // first. The gateway still decides again when the call itself arrives.
   api.on(
     "before_tool_call",
     (event, ctx) => {
       const spec = state.toolFor(ctx.sessionKey, event.toolName);
-      if (spec?.level !== "sensitive") return undefined;
+      // Not offered to this session right now (catalog changed mid-turn, gateway gone): a tool the
+      // agent still holds must not run unchecked, so it is blocked here.
+      if (!spec) return { block: true as const, blockReason: BLOCK_REASON };
+      if (spec.check) {
+        // The gateway ties its verdict (and any approval) to this id: without one, nothing to tie.
+        const toolCallId = event.toolCallId ?? ctx.toolCallId;
+        if (!toolCallId) return { block: true as const, blockReason: BLOCK_REASON };
+        return state
+          .check(
+            {
+              toolCallId,
+              tool: spec.name,
+              args: event.params ?? {},
+              sessionKey: ctx.sessionKey,
+              agentId: ctx.agentId,
+              runId: event.runId ?? ctx.runId,
+            },
+            ctx.abortSignal,
+          )
+          .catch((): CallOutcome => ({ ok: false, error: "aborted" })) // aborted: block, never run
+          .then((outcome) => decide(outcome, spec.name));
+      }
+      if (spec.level !== "sensitive") return undefined;
       return { requireApproval: approvalFor(spec) };
     },
     { matcher: ALL_NAMES as [string, ...string[]] }, // never empty: families.ts has tools

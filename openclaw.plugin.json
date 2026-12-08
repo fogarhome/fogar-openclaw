@@ -52,7 +52,9 @@
       "tv_idle",
       "tv_admin_link",
       "tv_events",
-      "ui_show"
+      "ha_overview",
+      "ha_search",
+      "ha_act"
     ]
   }
 }

@@ -5,7 +5,7 @@ Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos d
 ## Cómo funciona
 
 - El gateway llama a cuatro métodos que registra el plugin (scope `operator.write`, y solo desde el dispositivo `gatewayDeviceId`; cualquier otro cliente recibe `FORBIDDEN`):
-  - `fogar.hello` `{}` → `{version, families, capabilities}` (`capabilities`: `["sensitive_approval"]` since 0.5.0)
+  - `fogar.hello` `{}` → `{version, families, capabilities}` (`capabilities`: `["sensitive_approval", "call_check"]`; `call_check` since 0.6.0)
   - `fogar.catalog` `{tools, audiences}` → `{ok: true}`
   - `fogar.nextCall` `{waitMs, catalogAware?}` → `{call | null, needCatalog?}` (espera larga, como mucho 25 s: un `waitMs` mayor se recorta). Con `catalogAware: true`, una instancia sin catálogo (OpenClaw recién arrancado) responde `needCatalog: true`: la primera vez en el acto y después en cada respuesta, sin cortar la espera. El gateway debe volver a mandar `fogar.catalog`. Sin `catalogAware`, todo sigue igual que antes.
   - `fogar.result` `{callId, ok, result? | error, code?}` → `{ok: true}`
@@ -16,7 +16,8 @@ Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos d
 - Sin una espera larga del gateway en los últimos 60 s, el plugin no ofrece nada y una llamada devuelve `fogar_unavailable`. Una llamada se abandona a `timeout_s + 5` s con `timeout`.
 - Los nombres de las herramientas van en `src/families.ts` (fuente única) y en `contracts.tools` de `openclaw.plugin.json` (un test comprueba que coinciden). Una herramienta nueva es una versión nueva del plugin.
 - Trae la skill `fogar-tv` (`skills/fogar-tv/SKILL.md`).
-- Familia `ui` (`ui_show`): superficies del chat (preguntas con botones, pasos, tarjetas). No la ofrece ningún aparato: la atiende el propio gateway, que solo la anuncia si el plugin la conoce. Skill `fogar-ui`.
+- Family `ha` (`ha_overview`, `ha_search`, `ha_act`, since 0.6.0): control of the home through Home Assistant. No device offers it: the gateway itself serves it, and only announces it if the plugin knows it. Family `ui` (`ui_show`) and the `fogar-ui` skill were removed in 0.6.0.
+- Call checks (`call_check`, since 0.6.0): a catalog tool may carry `"check": true` (the gateway only sends those to a plugin whose `fogar.hello` lists `call_check`; a `check` present but not `false` counts as `true`). Before such a tool runs, the `before_tool_call` hook puts a message `{callId, kind: "check", tool, args, sessionKey, agentId, runId, toolCallId}` on the `fogar.nextCall` queue (normal calls carry no `kind`) and waits up to 10 s (OpenClaw's hook timeout is 15 s) for `fogar.result` `{callId, ok: true, result: {decision: "allow" | "approval" | "deny", title?, description?, reason?}}`. `allow` → no decision. `approval` → a native approval (`severity: critical`, `allow-once` or `deny`, 2 min) with the gateway's `title` (≤ 80) and `description` (≤ 512). Anything else (`deny`, `ok: false`, odd shape, no answer in 10 s, gateway offline, plugin closed, tool call cancelled) blocks the call with a generic reason (the gateway's `reason` only if it is short, single-line text); the arguments are never echoed. A tool with both `check` and `level: sensitive` follows the check. When the call then runs, the gateway decides again.
 - Se recarga sin esperar a que acaben los turnos (`reload.turnHandover` en el manifiesto): cada turno se para en su siguiente paso del modelo y sigue con la versión nueva. La instancia vieja termina sus llamadas admitidas (una herramienta en curso y las esperas abiertas, ≤ 25 s) y al desmontarse (`onDispose`) cierra lo que quede con `fogar_unavailable`. La nueva hereda el último catálogo válido y la hora de la última espera (en memoria del proceso, `globalThis`), así que el turno sigue con sus herramientas. Tras reiniciar OpenClaw no hay nada que heredar y se usa `needCatalog`.
 
 ## Seguridad
@@ -80,4 +81,4 @@ openclaw plugins install "$PWD"
 openclaw plugins inspect fogar --runtime
 ```
 
-Then `fogar-gw status` on the gateway should say "plugin Fogar v<version> (tv, ui)" within about a minute (for example `plugin Fogar v0.4.0 (tv, ui)`). Un agente con herramientas restringidas (`tools.allow`) no verá las `tv_*` hasta que se le permitan. Si la tele usaba el MCP `tv-canvas`, desactívalo para que no haya dos `tv_*`.
+Then `fogar-gw status` on the gateway should say "plugin Fogar v<version> (tv, ha)" within about a minute (for example `plugin Fogar v0.6.0 (tv, ha)`). Un agente con herramientas restringidas (`tools.allow`) no verá las `tv_*` hasta que se le permitan. Si la tele usaba el MCP `tv-canvas`, desactívalo para que no haya dos `tv_*`.

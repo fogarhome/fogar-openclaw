@@ -27,6 +27,8 @@ import { ALL_NAMES } from "./families.js";
 export const MAX_WAIT_MS = 25_000;
 export const OFFLINE_AFTER_MS = 60_000;
 export const ABANDON_GRACE_MS = 5_000;
+/** How long the gateway has to answer a call check: below OpenClaw's 15 s `before_tool_call` timeout. */
+export const CHECK_TIMEOUT_MS = 10_000;
 // Topes de lo que manda el gateway (él manda ≤ 64 herramientas por aparato y ≤ 200 audiencias):
 // un catálogo que se pasa se rechaza entero. El gateway abre 2 esperas; las que pasen de 4
 // contestan en el acto sin llamada, para que nadie acumule promesas abiertas.
@@ -53,6 +55,9 @@ export interface CatalogTool {
   online: boolean;
   visibility: string;
   level?: ToolLevel | "unknown";
+  /** The gateway decides, per call, whether this tool runs, needs a person's approval or is
+   * refused (`before_tool_call` in `index.ts`, `FogarState.check`). */
+  check?: boolean;
 }
 
 export interface CallRequest {
@@ -66,6 +71,8 @@ export interface CallRequest {
 
 export interface QueuedCall extends CallRequest {
   callId: string;
+  /** Set on a call check (answered with a decision, not run); absent on a normal call. */
+  kind?: "check";
 }
 
 export type CallOutcome =
@@ -89,7 +96,7 @@ const isObject = (v: unknown): v is Record<string, unknown> =>
 
 function parseTool(raw: unknown): CatalogTool | null {
   if (!isObject(raw)) return null;
-  const { name, description, input_schema, timeout_s, online, visibility, level } = raw;
+  const { name, description, input_schema, timeout_s, online, visibility, level, check } = raw;
   if (typeof name !== "string" || typeof description !== "string") return null;
   if (!isObject(input_schema)) return null;
   if (
@@ -113,6 +120,8 @@ function parseTool(raw: unknown): CatalogTool | null {
   if (level !== undefined) {
     tool.level = typeof level === "string" && LEVELS.has(level) ? (level as ToolLevel) : "unknown";
   }
+  // Anything present but `false` counts as `true`: an unreadable flag must not skip the check.
+  if (check !== undefined) tool.check = check !== false;
   return tool;
 }
 
@@ -269,10 +278,26 @@ export class FogarState {
   /** Encola una llamada y espera su resultado. Abandona a `timeoutS` + 5 s. Si `signal`
    * aborta, la retira de la cola y rechaza con el motivo del abort. */
   call(request: CallRequest, timeoutS: number, signal?: AbortSignal): Promise<CallOutcome> {
+    return this.enqueue(request, timeoutS * 1000 + ABANDON_GRACE_MS, undefined, signal);
+  }
+
+  /** Asks the gateway whether a call may run, on the same queue as the calls (`kind: "check"`).
+   * Gives up after CHECK_TIMEOUT_MS (`timeout`); the outcome's `result` is the gateway's decision,
+   * still unvalidated. Closes, drains and aborts like a call, so a check is never left pending. */
+  check(request: CallRequest, signal?: AbortSignal): Promise<CallOutcome> {
+    return this.enqueue(request, CHECK_TIMEOUT_MS, "check", signal);
+  }
+
+  private enqueue(
+    request: CallRequest,
+    timeoutMs: number,
+    kind: "check" | undefined,
+    signal?: AbortSignal,
+  ): Promise<CallOutcome> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     if (!this.gatewayAlive()) return Promise.resolve({ ok: false, error: "fogar_unavailable" });
 
-    const call: QueuedCall = { ...request, callId: randomUUID() };
+    const call: QueuedCall = { ...request, callId: randomUUID(), ...(kind && { kind }) };
     return new Promise<CallOutcome>((resolve, reject) => {
       const close = () => {
         clearTimeout(timer);
@@ -288,9 +313,7 @@ export class FogarState {
         close();
         resolve(outcome);
       };
-      const timer = unref(
-        setTimeout(() => settle({ ok: false, error: "timeout" }), timeoutS * 1000 + ABANDON_GRACE_MS),
-      );
+      const timer = unref(setTimeout(() => settle({ ok: false, error: "timeout" }), timeoutMs));
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(call.callId, { call, settle, timer });
 
