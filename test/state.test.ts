@@ -84,12 +84,31 @@ describe("FogarState", () => {
       expect(names).not.toContain("tv_power");
     });
 
-    it("ui_show, as the gateway sends it, is offered in every Fogar conversation", () => {
+    it("ha_* tools, as the gateway sends them, are offered in every Fogar conversation", () => {
+      const ha = tool("ha_act", { timeout_s: 15, level: "operate", check: true });
+      expect(state.setCatalog({ ...catalog, tools: [...catalog.tools, ha] })).toBe(true);
+      expect(state.toolsFor("agent:main:fogar-home").map((t) => t.name)).toContain("ha_act");
+      expect(state.toolsFor("agent:main:fogar-u1").map((t) => t.name)).toContain("ha_act");
+      expect(state.toolsFor("agent:main:telegram")).toEqual([]);
+    });
+
+    it("ui_show is gone: an old gateway that still sends it is ignored", () => {
       const ui = tool("ui_show", { timeout_s: 5, level: "read" });
       expect(state.setCatalog({ ...catalog, tools: [...catalog.tools, ui] })).toBe(true);
-      expect(state.toolsFor("agent:main:fogar-home").map((t) => t.name)).toContain("ui_show");
-      expect(state.toolsFor("agent:main:fogar-u1").map((t) => t.name)).toContain("ui_show");
-      expect(state.toolsFor("agent:main:telegram")).toEqual([]);
+      expect(state.toolsFor("agent:main:fogar-home").map((t) => t.name)).not.toContain("ui_show");
+    });
+
+    it("`check` is parsed; a flag present but unreadable counts as true (fails closed)", () => {
+      const home = "agent:main:fogar-home";
+      const checked = (extra: Record<string, unknown>) => {
+        expect(state.setCatalog({ tools: [tool("ha_act", extra)], audiences: catalog.audiences })).toBe(true);
+        void openPoll(state);
+        return state.toolFor(home, "ha_act")?.check;
+      };
+      expect(checked({})).toBeUndefined();
+      expect(checked({ check: false })).toBe(false);
+      expect(checked({ check: true, future_field: 1 })).toBe(true);
+      expect(checked({ check: "yes" })).toBe(true);
     });
 
     it("unknown names from the gateway are ignored", () => {
@@ -314,6 +333,49 @@ describe("FogarState", () => {
     expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(await pending).toEqual({ ok: false, error: "timeout" });
+  });
+
+  describe("call checks", () => {
+    it("go out on the same queue, flagged kind: check, and are answered by fogar.result", async () => {
+      const poll = openPoll(state);
+      const pending = state.check(req("ha_act"));
+      const { call } = await poll;
+      expect(call).toEqual({ ...req("ha_act"), callId: expect.any(String), kind: "check" });
+      expect(state.result({ callId: call!.callId, ok: true, result: { decision: "allow" } })).toBe("ok");
+      expect(await pending).toEqual({ ok: true, result: { decision: "allow" } });
+      // a normal call carries no kind
+      const poll2 = openPoll(state);
+      void state.call(req("tv_state"), 20);
+      expect((await poll2).call).not.toHaveProperty("kind");
+    });
+
+    it("give up after 10 s with timeout, and release the slot", async () => {
+      const poll = openPoll(state);
+      const pending = state.check(req("ha_act"));
+      const id = (await poll).call!.callId;
+      await vi.advanceTimersByTimeAsync(9999);
+      let settled = false;
+      void pending.then(() => (settled = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await pending).toEqual({ ok: false, error: "timeout" });
+      expect(state.result({ callId: id, ok: true, result: { decision: "allow" } })).toBe("unknown");
+    });
+
+    it("close, a lost gateway and an abort never leave one pending", async () => {
+      expect(await state.check(req("ha_act"))).toEqual({ ok: false, error: "fogar_unavailable" });
+      void openPoll(state);
+      const closed = state.check(req("ha_act"));
+      state.close();
+      expect(await closed).toEqual({ ok: false, error: "fogar_unavailable" });
+      const ac = new AbortController();
+      void state.nextCall(MAX_WAIT_MS);
+      const aborted = state.check(req("ha_act"), ac.signal);
+      ac.abort(new Error("cancelled"));
+      await expect(aborted).rejects.toThrow("cancelled");
+      expect(state.queued()).toBe(0);
+    });
   });
 
   it("a late result after the timeout is refused", async () => {

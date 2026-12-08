@@ -163,6 +163,201 @@ describe("plugin fogar", () => {
       { version: PLUGIN_VERSION, families: FAMILIES, capabilities: CAPABILITIES },
     ]);
     expect(CAPABILITIES).toContain("sensitive_approval");
+    expect(CAPABILITIES).toContain("call_check");
+    expect(FAMILIES).not.toHaveProperty("ui");
+    expect(Object.keys(FAMILIES)).toEqual(["tv", "ha"]);
+  });
+
+  describe("checked tools ask the gateway before they run", () => {
+    const home = "agent:main:fogar-home";
+    type Verdict = Record<string, unknown>;
+    const checked = (extra: Record<string, unknown> = {}) => ({
+      tools: [
+        { ...catalog.tools[0], name: "ha_act", description: "ha_act desc", level: "operate", check: true, ...extra },
+        { ...catalog.tools[0], name: "ha_overview", level: "read" },
+        { ...catalog.tools[0], name: "tv_screenshot", level: "sensitive", check: true },
+      ],
+      audiences: catalog.audiences,
+    });
+    async function setUp(cat = checked()) {
+      vi.useFakeTimers();
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      await f.call("fogar.catalog", cat);
+      const poll = f.call("fogar.nextCall", { waitMs: 55_000 });
+      const run = (toolName = "ha_act", params: Record<string, unknown> = { entity: "light.x", pin: "1234" }) =>
+        f.hooks[0]!.handler(
+          { toolName, params, toolCallId: "tc7", runId: "r1" },
+          { sessionKey: home, agentId: "main" },
+        ) as Promise<Verdict | undefined> | Verdict | undefined;
+      /** The gateway answers the check it picks up from the queue. */
+      const answer = async (result: Record<string, unknown>) => {
+        const [, payload] = (await poll) as [boolean, { call: Record<string, unknown> }];
+        await f.call("fogar.result", { callId: payload.call.callId, ...result });
+        return payload.call;
+      };
+      return { f, run, answer, poll };
+    }
+    afterEach(() => vi.useRealTimers());
+    const BLOCK = { block: true, blockReason: "Fogar did not allow this action." };
+
+    it("sends a kind: check message on the nextCall queue with the call's context", async () => {
+      const { run, answer } = await setUp();
+      const verdict = run();
+      expect(await answer({ ok: true, result: { decision: "allow" } })).toEqual({
+        callId: expect.any(String),
+        kind: "check",
+        tool: "ha_act",
+        args: { entity: "light.x", pin: "1234" },
+        sessionKey: home,
+        agentId: "main",
+        runId: "r1",
+        toolCallId: "tc7",
+      });
+      await verdict;
+    });
+
+    it("allow: no decision", async () => {
+      const { run, answer } = await setUp();
+      const verdict = run();
+      await answer({ ok: true, result: { decision: "allow" } });
+      expect(await verdict).toBeUndefined();
+    });
+
+    it("approval: critical requireApproval with the gateway's title and description, cut to size", async () => {
+      const { run, answer } = await setUp();
+      const verdict = run();
+      await answer({ ok: true, result: { decision: "approval", title: "t".repeat(200), description: "d".repeat(900) } });
+      expect(await verdict).toEqual({
+        requireApproval: {
+          title: "t".repeat(80),
+          description: "d".repeat(512),
+          severity: "critical",
+          allowedDecisions: ["allow-once", "deny"],
+          timeoutMs: APPROVAL_TIMEOUT_MS,
+        },
+      });
+    });
+
+    it("approval without usable title or description falls back to a generic one", async () => {
+      const { run, answer } = await setUp();
+      const verdict = run();
+      await answer({ ok: true, result: { decision: "approval", title: 5 } });
+      const r = (await verdict) as { requireApproval: { title: string; description: string } };
+      expect(r.requireApproval.title).toBe("Fogar: ha_act");
+      expect(r.requireApproval.description.length).toBeGreaterThan(0);
+    });
+
+    it("deny: block, with the gateway's reason only if short and plain", async () => {
+      for (const [reason, expected] of [
+        ["Not allowed for guests.", "Not allowed for guests."],
+        ["x".repeat(500), BLOCK.blockReason],
+        ["line1\nline2", BLOCK.blockReason],
+        [undefined, BLOCK.blockReason],
+      ] as const) {
+        const { run, answer } = await setUp();
+        const verdict = run();
+        await answer({ ok: true, result: { decision: "deny", reason } });
+        expect(await verdict).toEqual({ block: true, blockReason: expected });
+        state!.close();
+        vi.useRealTimers();
+      }
+    });
+
+    it("ok: false and malformed answers block, without echoing anything", async () => {
+      for (const result of [
+        { ok: false, error: "device_error" },
+        { ok: true, result: null },
+        { ok: true, result: "allow" },
+        { ok: true, result: ["allow"] },
+        { ok: true, result: { decision: "maybe", reason: "nope" } },
+        { ok: true, result: {} },
+      ]) {
+        const { run, answer } = await setUp();
+        const verdict = run();
+        await answer(result);
+        expect(await verdict).toEqual(BLOCK);
+        state!.close();
+        vi.useRealTimers();
+      }
+    });
+
+    it("no answer within 10 s blocks, below OpenClaw's 15 s hook timeout, and nothing stays pending", async () => {
+      const { f, run, poll } = await setUp();
+      const verdict = run();
+      const [, picked] = (await poll) as [boolean, { call: { callId: string } }];
+      await vi.advanceTimersByTimeAsync(9999);
+      let done = false;
+      void Promise.resolve(verdict).then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(await verdict).toEqual(BLOCK);
+      expect(state!.queued()).toBe(0);
+      // a late answer is refused: the check is closed
+      const [ok, , error] = await f.call("fogar.result", {
+        callId: picked.call.callId,
+        ok: true,
+        result: { decision: "allow" },
+      });
+      expect(ok).toBe(false);
+      expect(error).toMatchObject({ details: { reason: "unknown_call" } });
+    });
+
+    it("plugin closed while checking, or the tool call cancelled: block", async () => {
+      const { f, run } = await setUp();
+      const closing = run();
+      f.disposers[0]();
+      expect(await closing).toEqual(BLOCK);
+      const ac = new AbortController();
+      const f2 = fakeApi();
+      state = registerFogar(f2.api as never);
+      await f2.call("fogar.catalog", checked());
+      void f2.call("fogar.nextCall", { waitMs: 55_000 });
+      const cancelled = f2.hooks[0]!.handler(
+        { toolName: "ha_act", params: {}, toolCallId: "tc8" },
+        { sessionKey: home, abortSignal: ac.signal },
+      ) as Promise<unknown>;
+      ac.abort(new Error("cancelled"));
+      expect(await cancelled).toEqual(BLOCK);
+      expect(state.queued()).toBe(0);
+    });
+
+    it("tools without check ask nothing; a tool not offered to the session right now is blocked", async () => {
+      const { f, run } = await setUp();
+      expect(run("ha_overview")).toBeUndefined();
+      expect(
+        f.hooks[0]!.handler({ toolName: "ha_act", params: {}, toolCallId: "tc1" }, { sessionKey: "agent:main:other" }),
+      ).toEqual(BLOCK);
+      expect(state!.queued()).toBe(0);
+    });
+
+    it("a checked call without a tool call id is blocked without asking", async () => {
+      const { f } = await setUp();
+      expect(f.hooks[0]!.handler({ toolName: "ha_act", params: {} }, { sessionKey: home })).toEqual(BLOCK);
+      expect(state!.queued()).toBe(0);
+    });
+
+    it("approval text from the gateway: control and bidi characters become spaces, cut by code point", async () => {
+      const { run, answer } = await setUp();
+      const verdict = run();
+      await answer({
+        ok: true,
+        result: { decision: "approval", title: "Abrir\n‮edrta\tEntrada" + "🚪".repeat(100), description: "a\nb‮c" },
+      });
+      const r = (await verdict) as { requireApproval: { title: string; description: string } };
+      expect(r.requireApproval.title).not.toMatch(/\p{C}/u);
+      expect(r.requireApproval.title.startsWith("Abrir  edrta Entrada")).toBe(true);
+      expect(Array.from(r.requireApproval.title)).toHaveLength(80);
+      expect(r.requireApproval.description).toBe("a\nb c");
+    });
+
+    it("check wins over sensitive: the gateway's answer replaces the fixed approval", async () => {
+      const { run, answer } = await setUp();
+      const verdict = run("tv_screenshot");
+      expect(await answer({ ok: true, result: { decision: "allow" } })).toMatchObject({ kind: "check", tool: "tv_screenshot" });
+      expect(await verdict).toBeUndefined();
+    });
   });
 
   describe("sensitive tools ask for approval before they run", () => {
@@ -210,16 +405,20 @@ describe("plugin fogar", () => {
       expect(JSON.stringify(result)).not.toContain("pin-1234");
     });
 
-    it("read/operate tools, a tool not offered to that session and manage ones: no decision", async () => {
+    it("read/operate tools: no decision; not offered to that session (or manage): blocked", async () => {
       const { hook } = await setUp({ tv_state: "read", tv_toast: "operate", tv_key: "manage" });
+      for (const toolName of ["tv_state", "tv_toast"]) {
+        expect(hook.handler({ toolName, params: {} }, { sessionKey: home })).toBeUndefined();
+      }
       for (const [toolName, sessionKey] of [
-        ["tv_state", home],
-        ["tv_toast", home],
         ["tv_key", home],
         ["tv_screenshot", home],
         ["tv_state", "agent:main:other"],
       ]) {
-        expect(hook.handler({ toolName, params: {} }, { sessionKey })).toBeUndefined();
+        expect(hook.handler({ toolName, params: {} }, { sessionKey })).toEqual({
+          block: true,
+          blockReason: "Fogar did not allow this action.",
+        });
       }
     });
 
