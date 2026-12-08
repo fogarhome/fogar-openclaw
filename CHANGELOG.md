@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.5.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.4.0...v0.5.0) (2026-12-08)
+
+### Features
+
+* offer sensitive tools behind a native OpenClaw approval ([3da2e08](https://github.com/fogarhome/fogar-openclaw/commit/3da2e08b63782b6c17b163a44b54fbb57ce90531))
+
 ## [0.4.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.3.0...v0.4.0) (2026-12-06)
 
 ### Features
