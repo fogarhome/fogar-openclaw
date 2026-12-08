@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.5.0...v0.6.0) (2026-12-08)
+
+### Features
+
+* ha family and call checks, drop the ui family ([5c423ad](https://github.com/fogarhome/fogar-openclaw/commit/5c423ad361c03aa0b982a38b25f17da6ba9223aa))
+
+### Bug Fixes
+
+* block unoffered tools and checks without a call id, clean approval text ([2757dcb](https://github.com/fogarhome/fogar-openclaw/commit/2757dcb923071034d5b27af8ab442b9f1631ee53))
+
 ## [0.5.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.4.0...v0.5.0) (2026-12-08)
 
 ### Features

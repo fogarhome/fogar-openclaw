@@ -2,7 +2,7 @@
   "id": "fogar",
   "name": "Fogar",
   "description": "Ofrece al agente las herramientas de los aparatos de Fogar (la tele) a través del gateway de Fogar.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "configSchema": {
     "type": "object",
     "additionalProperties": false,

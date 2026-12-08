@@ -10,7 +10,7 @@
  * family; its tools carry `check` in the catalog (the gateway decides every call).
  */
 
-export const PLUGIN_VERSION = "0.5.0";
+export const PLUGIN_VERSION = "0.6.0";
 
 export const FAMILIES = {
   tv: [
