@@ -28,10 +28,18 @@ Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos d
 
 `plugins.entries.fogar.config.gatewayDeviceId`: el id de dispositivo de OpenClaw del gateway (64 caracteres hex, SHA-256 de su clave pública Ed25519).
 
-Cómo sacarlo (cualquiera de los dos):
+How to get it:
 
-- En OpenClaw: `openclaw devices list --json`, el `deviceId` del dispositivo que se muestra como `fogar-gateway` (su `displayName`).
-- En el gateway: el campo `device_id` de `<base>/data/openclaw-device.json`, solo ese campo (`jq -r .device_id <base>/data/openclaw-device.json`): el fichero también guarda la clave privada, no lo copies entero.
+- On the gateway (always works): the `device_id` field of `<base>/data/openclaw-device.json`, and only that field (`jq -r .device_id <base>/data/openclaw-device.json`). The file also holds the private key: never copy it whole.
+- In OpenClaw: `openclaw devices list --json`, the `deviceId` of the device shown as `fogar-gateway` (its `displayName`). The gateway only appears there if OpenClaw approved it as a device (OpenClaw on another machine). With OpenClaw on the same machine it connects with the shared token and is not listed.
+
+With the gateway and OpenClaw on the same machine (default base `~/.fogar-gateway`), one command sets it; the plugin picks it up without restarting OpenClaw:
+
+```bash
+openclaw config set plugins.entries.fogar.config.gatewayDeviceId "$(jq -r .device_id ~/.fogar-gateway/data/openclaw-device.json)"
+```
+
+It ends up in the config as:
 
 ```json5
 { plugins: { entries: { fogar: { config: { gatewayDeviceId: "<64 hex>" } } } } }
@@ -72,4 +80,4 @@ openclaw plugins install "$PWD"
 openclaw plugins inspect fogar --runtime
 ```
 
-Después, `fogar-gw status` en el gateway debe decir «plugin Fogar v0.2.0 (tv)». Un agente con herramientas restringidas (`tools.allow`) no verá las `tv_*` hasta que se le permitan. Si la tele usaba el MCP `tv-canvas`, desactívalo para que no haya dos `tv_*`.
+Then `fogar-gw status` on the gateway should say "plugin Fogar v<version> (tv, ui)" within about a minute (for example `plugin Fogar v0.4.0 (tv, ui)`). Un agente con herramientas restringidas (`tools.allow`) no verá las `tv_*` hasta que se le permitan. Si la tele usaba el MCP `tv-canvas`, desactívalo para que no haya dos `tv_*`.
