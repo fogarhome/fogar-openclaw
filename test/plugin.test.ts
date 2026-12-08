@@ -323,13 +323,33 @@ describe("plugin fogar", () => {
       expect(state.queued()).toBe(0);
     });
 
-    it("tools without check (and ones not offered to the session) ask nothing", async () => {
+    it("tools without check ask nothing; a tool not offered to the session right now is blocked", async () => {
       const { f, run } = await setUp();
       expect(run("ha_overview")).toBeUndefined();
       expect(
-        f.hooks[0]!.handler({ toolName: "ha_act", params: {} }, { sessionKey: "agent:main:other" }),
-      ).toBeUndefined();
+        f.hooks[0]!.handler({ toolName: "ha_act", params: {}, toolCallId: "tc1" }, { sessionKey: "agent:main:other" }),
+      ).toEqual(BLOCK);
       expect(state!.queued()).toBe(0);
+    });
+
+    it("a checked call without a tool call id is blocked without asking", async () => {
+      const { f } = await setUp();
+      expect(f.hooks[0]!.handler({ toolName: "ha_act", params: {} }, { sessionKey: home })).toEqual(BLOCK);
+      expect(state!.queued()).toBe(0);
+    });
+
+    it("approval text from the gateway: control and bidi characters become spaces, cut by code point", async () => {
+      const { run, answer } = await setUp();
+      const verdict = run();
+      await answer({
+        ok: true,
+        result: { decision: "approval", title: "Abrir\n‮edrta\tEntrada" + "🚪".repeat(100), description: "a\nb‮c" },
+      });
+      const r = (await verdict) as { requireApproval: { title: string; description: string } };
+      expect(r.requireApproval.title).not.toMatch(/\p{C}/u);
+      expect(r.requireApproval.title.startsWith("Abrir  edrta Entrada")).toBe(true);
+      expect(Array.from(r.requireApproval.title)).toHaveLength(80);
+      expect(r.requireApproval.description).toBe("a\nb c");
     });
 
     it("check wins over sensitive: the gateway's answer replaces the fixed approval", async () => {
@@ -385,16 +405,20 @@ describe("plugin fogar", () => {
       expect(JSON.stringify(result)).not.toContain("pin-1234");
     });
 
-    it("read/operate tools, a tool not offered to that session and manage ones: no decision", async () => {
+    it("read/operate tools: no decision; not offered to that session (or manage): blocked", async () => {
       const { hook } = await setUp({ tv_state: "read", tv_toast: "operate", tv_key: "manage" });
+      for (const toolName of ["tv_state", "tv_toast"]) {
+        expect(hook.handler({ toolName, params: {} }, { sessionKey: home })).toBeUndefined();
+      }
       for (const [toolName, sessionKey] of [
-        ["tv_state", home],
-        ["tv_toast", home],
         ["tv_key", home],
         ["tv_screenshot", home],
         ["tv_state", "agent:main:other"],
       ]) {
-        expect(hook.handler({ toolName, params: {} }, { sessionKey })).toBeUndefined();
+        expect(hook.handler({ toolName, params: {} }, { sessionKey })).toEqual({
+          block: true,
+          blockReason: "Fogar did not allow this action.",
+        });
       }
     });
 

@@ -67,6 +67,14 @@ export function approvalFor(spec: CatalogTool) {
   };
 }
 
+/** Gateway text shown in an approval: control, format and bidi characters become spaces (the
+ * description keeps its line breaks), then it is cut by code point so no character is split. */
+export function clean(v: unknown, max: number, keepNewlines: boolean): string {
+  if (typeof v !== "string") return "";
+  const flat = keepNewlines ? v.replace(/[^\P{C}\n]/gu, " ") : v.replace(/\p{C}/gu, " ");
+  return Array.from(flat.trim()).slice(0, max).join("").trim();
+}
+
 /** What the `before_tool_call` hook returns for a checked call: the gateway's decision, or a block.
  * Only a well-formed `allow`, `approval` or `deny` is believed; every other outcome (error, timeout,
  * gateway offline, odd shape) blocks. The call's arguments never leave through here. */
@@ -75,12 +83,12 @@ function decide(outcome: CallOutcome, tool: string) {
   const d = typeof r === "object" && r !== null && !Array.isArray(r) ? (r as Record<string, unknown>) : {};
   if (d.decision === "allow") return undefined;
   if (d.decision === "approval") {
-    const text = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
     return {
       requireApproval: {
-        title: text(d.title, TITLE_MAX) || `Fogar: ${tool}`.slice(0, TITLE_MAX),
+        title: clean(d.title, TITLE_MAX, false) || `Fogar: ${tool}`.slice(0, TITLE_MAX),
         // User-facing (es) fallback.
-        description: text(d.description, DESCRIPTION_MAX) || "Una acción de Fogar que necesita tu aprobación.",
+        description:
+          clean(d.description, DESCRIPTION_MAX, true) || "Una acción de Fogar que necesita tu aprobación.",
         severity: "critical" as const,
         allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
         timeoutMs: APPROVAL_TIMEOUT_MS,
@@ -211,18 +219,23 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
   };
   api.registerTool(factory, { names: ALL_NAMES, workspaceAccess: false });
 
-  // A `sensitive` tool waits for a person's approval before it runs. If the tool is no longer offered
-  // to this session there is nothing to ask: `execute` fails on its own and the gateway refuses any
-  // `sensitive` call that no approval backs.
+  // A `sensitive` tool waits for a person's approval before it runs; a `check` tool asks the gateway
+  // first. The gateway still decides again when the call itself arrives.
   api.on(
     "before_tool_call",
     (event, ctx) => {
       const spec = state.toolFor(ctx.sessionKey, event.toolName);
-      if (spec?.check) {
+      // Not offered to this session right now (catalog changed mid-turn, gateway gone): a tool the
+      // agent still holds must not run unchecked, so it is blocked here.
+      if (!spec) return { block: true as const, blockReason: BLOCK_REASON };
+      if (spec.check) {
+        // The gateway ties its verdict (and any approval) to this id: without one, nothing to tie.
+        const toolCallId = event.toolCallId ?? ctx.toolCallId;
+        if (!toolCallId) return { block: true as const, blockReason: BLOCK_REASON };
         return state
           .check(
             {
-              toolCallId: event.toolCallId ?? ctx.toolCallId ?? "",
+              toolCallId,
               tool: spec.name,
               args: event.params ?? {},
               sessionKey: ctx.sessionKey,
@@ -234,7 +247,7 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
           .catch((): CallOutcome => ({ ok: false, error: "aborted" })) // aborted: block, never run
           .then((outcome) => decide(outcome, spec.name));
       }
-      if (spec?.level !== "sensitive") return undefined;
+      if (spec.level !== "sensitive") return undefined;
       return { requireApproval: approvalFor(spec) };
     },
     { matcher: ALL_NAMES as [string, ...string[]] }, // never empty: families.ts has tools
