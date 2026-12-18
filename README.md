@@ -1,40 +1,40 @@
 # fogar-openclaw
 
-Plugin `fogar` de OpenClaw. Ofrece al agente las herramientas que los aparatos de Fogar (de momento la tele, familia `tv`) declaran al gateway de Fogar, y le pasa las llamadas al gateway. No guarda secretos: todo llega por la conexión de operador que el gateway ya tiene con OpenClaw. Su única config es el id de dispositivo del gateway (ver «Configuración»).
+`fogar` plugin for OpenClaw. It gives the agent the tools that Fogar devices (for now the TV, family `tv`) declare to the Fogar gateway, and passes the calls on to the gateway. It stores no secrets: everything arrives over the operator connection the gateway already has with OpenClaw. Its only config is the gateway's device id (see "Configuration").
 
-## Cómo funciona
+## How it works
 
-- El gateway llama a cuatro métodos que registra el plugin (scope `operator.write`, y solo desde el dispositivo `gatewayDeviceId`; cualquier otro cliente recibe `FORBIDDEN`):
+- The gateway calls four methods that the plugin registers (scope `operator.write`, and only from the `gatewayDeviceId` device; any other client gets `FORBIDDEN`):
   - `fogar.hello` `{}` → `{version, families, capabilities}` (`capabilities`: `["sensitive_approval", "call_check"]`; `call_check` since 0.6.0)
   - `fogar.catalog` `{tools, audiences}` → `{ok: true}`
-  - `fogar.nextCall` `{waitMs, catalogAware?}` → `{call | null, needCatalog?}` (espera larga, como mucho 25 s: un `waitMs` mayor se recorta). Con `catalogAware: true`, una instancia sin catálogo (OpenClaw recién arrancado) responde `needCatalog: true`: la primera vez en el acto y después en cada respuesta, sin cortar la espera. El gateway debe volver a mandar `fogar.catalog`. Sin `catalogAware`, todo sigue igual que antes.
+  - `fogar.nextCall` `{waitMs, catalogAware?}` → `{call | null, needCatalog?}` (long wait, at most 25 s: a larger `waitMs` is trimmed). With `catalogAware: true`, an instance without a catalog (OpenClaw just started) answers `needCatalog: true`: the first time right away and then on every response, without cutting the wait short. The gateway must send `fogar.catalog` again. Without `catalogAware`, everything works as before.
   - `fogar.result` `{callId, ok, result? | error, code?}` → `{ok: true}`
-  - Errores: `FORBIDDEN` con `details.reason` `not_gateway` | `not_configured`; `INVALID_REQUEST` con `details.reason` `invalid_catalog` | `invalid_result` | `unknown_call`.
-- Límites: un catálogo de más de 256 herramientas o 1000 audiencias se rechaza entero (queda el anterior); como mucho 4 esperas `fogar.nextCall` abiertas (las demás contestan `{call: null}` al momento); un nombre repetido se ofrece una vez.
-- En cada turno el plugin ofrece solo las herramientas conectadas que valen para esa conversación (`household`, o `person:<id>` si la conversación es de esa persona). El gateway lo vuelve a comprobar en cada llamada.
-- Levels (the gateway's authorization ADR): each catalog tool may carry `level` (`read` | `operate` | `sensitive` | `manage`, the effective one after the gateway's floor). The plugin never offers `manage` nor an unknown `level` (fails closed). A `sensitive` tool is offered, but before it runs the `before_tool_call` hook asks OpenClaw for a native approval (`severity: critical`, `allow-once` or `deny`, 2 min) with the tool's name and description, never its arguments. The gateway brings it to the Fogar chat and runs the call only if a person approved it, as that person; the gateway sends `sensitive` tools only to a plugin whose `fogar.hello` lists `sensitive_approval`. Sin `level` (gateway ≤ 5.3) todo sigue como antes. `audiences` sigue siendo solo texto (`household` | `person:<id>`). El gateway decide igualmente en cada llamada: esto es la segunda barrera.
-- Sin una espera larga del gateway en los últimos 60 s, el plugin no ofrece nada y una llamada devuelve `fogar_unavailable`. Una llamada se abandona a `timeout_s + 5` s con `timeout`.
-- Los nombres de las herramientas van en `src/families.ts` (fuente única) y en `contracts.tools` de `openclaw.plugin.json` (un test comprueba que coinciden). Una herramienta nueva es una versión nueva del plugin.
-- Trae la skill `fogar-tv` (`skills/fogar-tv/SKILL.md`).
-- Family `ha` (`ha_overview`, `ha_search`, `ha_act`, since 0.6.0): control of the home through Home Assistant. No device offers it: the gateway itself serves it, and only announces it if the plugin knows it. Family `ui` (`ui_show`) and the `fogar-ui` skill were removed in 0.6.0.
-- Call checks (`call_check`, since 0.6.0): a catalog tool may carry `"check": true` (the gateway only sends those to a plugin whose `fogar.hello` lists `call_check`; a `check` present but not `false` counts as `true`). Before such a tool runs, the `before_tool_call` hook puts a message `{callId, kind: "check", tool, args, sessionKey, agentId, runId, toolCallId}` on the `fogar.nextCall` queue (normal calls carry no `kind`) and waits up to 10 s (OpenClaw's hook timeout is 15 s) for `fogar.result` `{callId, ok: true, result: {decision: "allow" | "approval" | "deny", title?, description?, reason?}}`. `allow` → no decision. `approval` → a native approval (`severity: critical`, `allow-once` or `deny`, 2 min) with the gateway's `title` (≤ 80) and `description` (≤ 512). Anything else (`deny`, `ok: false`, odd shape, no answer in 10 s, gateway offline, plugin closed, tool call cancelled) blocks the call with a generic reason (the gateway's `reason` only if it is short, single-line text); the arguments are never echoed. A tool with both `check` and `level: sensitive` follows the check. When the call then runs, the gateway decides again.
-- Se recarga sin esperar a que acaben los turnos (`reload.turnHandover` en el manifiesto): cada turno se para en su siguiente paso del modelo y sigue con la versión nueva. La instancia vieja termina sus llamadas admitidas (una herramienta en curso y las esperas abiertas, ≤ 25 s) y al desmontarse (`onDispose`) cierra lo que quede con `fogar_unavailable`. La nueva hereda el último catálogo válido y la hora de la última espera (en memoria del proceso, `globalThis`), así que el turno sigue con sus herramientas. Tras reiniciar OpenClaw no hay nada que heredar y se usa `needCatalog`.
+  - Errors: `FORBIDDEN` with `details.reason` `not_gateway` | `not_configured`; `INVALID_REQUEST` with `details.reason` `invalid_catalog` | `invalid_result` | `unknown_call`.
+- Limits: a catalog of more than 256 tools or 1000 audiences is rejected whole (the previous one stays); at most 4 `fogar.nextCall` waits open at a time (the others answer `{call: null}` immediately); a repeated name is offered once.
+- On each turn the plugin offers only the connected tools that apply to that conversation (`household`, or `person:<id>` if the conversation belongs to that person). The gateway checks again on every call.
+- Levels (the gateway's authorization ADR): each catalog tool may carry `level` (`read` | `operate` | `sensitive` | `manage`, the effective one after the gateway's floor). The plugin never offers `manage` nor an unknown `level` (it fails closed). A `sensitive` tool is offered, but before it runs the `before_tool_call` hook asks OpenClaw for a native approval (`severity: critical`, `allow-once` or `deny`, 2 min) showing the tool's name and description, never its arguments. The gateway brings it to the Fogar chat and runs the call only if a person approved it, acting as that person. The gateway sends `sensitive` tools only to a plugin whose `fogar.hello` lists `sensitive_approval`. Without `level` (gateway ≤ 5.3) everything works as before. `audiences` is still plain text only (`household` | `person:<id>`). The gateway still decides on every call: this is the second barrier.
+- If there has been no long wait from the gateway in the last 60 s, the plugin offers nothing and a call returns `fogar_unavailable`. A call is abandoned after `timeout_s + 5` s with `timeout`.
+- Tool names live in `src/families.ts` (single source of truth) and in `contracts.tools` of `openclaw.plugin.json` (a test checks that they match). A new tool means a new version of the plugin.
+- It ships the `fogar-tv` skill (`skills/fogar-tv/SKILL.md`).
+- Family `ha` (`ha_overview`, `ha_search`, `ha_act`, since 0.6.0): control of the home through Home Assistant. No device offers it: the gateway serves it itself, and only announces it if the plugin knows it. Family `ui` (`ui_show`) and the `fogar-ui` skill were removed in 0.6.0.
+- Call checks (`call_check`, since 0.6.0): a catalog tool may carry `"check": true` (the gateway only sends those to a plugin whose `fogar.hello` lists `call_check`; a `check` that is present and not `false` counts as `true`). Before such a tool runs, the `before_tool_call` hook puts a message `{callId, kind: "check", tool, args, sessionKey, agentId, runId, toolCallId}` on the `fogar.nextCall` queue (normal calls carry no `kind`) and waits up to 10 s (OpenClaw's hook timeout is 15 s) for `fogar.result` `{callId, ok: true, result: {decision: "allow" | "approval" | "deny", title?, description?, reason?}}`. `allow` → no decision. `approval` → a native approval (`severity: critical`, `allow-once` or `deny`, 2 min) with the gateway's `title` (≤ 80) and `description` (≤ 512). Anything else (`deny`, `ok: false`, an odd shape, no answer within 10 s, gateway offline, plugin closed, tool call cancelled) blocks the call with a generic reason (the gateway's `reason` only if it is short, single-line text); the arguments are never echoed. A tool with both `check` and `level: sensitive` follows the check. When the call then runs, the gateway decides again.
+- It reloads without waiting for turns to finish (`reload.turnHandover` in the manifest): each turn stops at its next model step and continues with the new version. The old instance finishes its admitted calls (a tool in progress and the open waits, ≤ 25 s), and when it is unmounted (`onDispose`) it closes whatever is left with `fogar_unavailable`. The new instance inherits the last valid catalog and the time of the last wait (in process memory, `globalThis`), so the turn keeps its tools. After OpenClaw restarts there is nothing to inherit and `needCatalog` is used.
 
-## Seguridad
+## Security
 
-- El gateway de Fogar es el único cliente admitido. Con los cuatro métodos se recogen las llamadas del agente (con los argumentos de conversaciones privadas) y se contestan, así que cada petición se compara con `client.connect.device.id`, que OpenClaw verifica al conectar (sale de la clave pública del dispositivo y va firmado). Sin `gatewayDeviceId` el plugin falla cerrado: rechaza los métodos y no ofrece herramientas.
-- Los argumentos y resultados de las herramientas quedan en el transcript de OpenClaw, como los de cualquier herramienta. El plugin no los manda a ningún log.
+- The Fogar gateway is the only client allowed. Through the four methods the plugin collects the agent's calls (including the arguments of private conversations) and answers them, so every request is checked against `client.connect.device.id`, which OpenClaw verifies when the client connects (it is derived from the device's public key and signed). Without `gatewayDeviceId` the plugin fails closed: it rejects the methods and offers no tools.
+- Tool arguments and results are kept in the OpenClaw transcript, like those of any tool. The plugin does not send them to any log.
 
-## Configuración
+## Configuration
 
-`plugins.entries.fogar.config.gatewayDeviceId`: el id de dispositivo de OpenClaw del gateway (64 caracteres hex, SHA-256 de su clave pública Ed25519).
+`plugins.entries.fogar.config.gatewayDeviceId`: the OpenClaw device id of the gateway (64 hex characters, the SHA-256 of its Ed25519 public key).
 
 How to get it:
 
 - On the gateway (always works): the `device_id` field of `<base>/data/openclaw-device.json`, and only that field (`jq -r .device_id <base>/data/openclaw-device.json`). The file also holds the private key: never copy it whole.
 - In OpenClaw: `openclaw devices list --json`, the `deviceId` of the device shown as `fogar-gateway` (its `displayName`). The gateway only appears there if OpenClaw approved it as a device (OpenClaw on another machine). With OpenClaw on the same machine it connects with the shared token and is not listed.
 
-With the gateway and OpenClaw on the same machine (default base `~/.fogar-gateway`), one command sets it; the plugin picks it up without restarting OpenClaw:
+With the gateway and OpenClaw on the same machine (default base `~/.fogar-gateway`), one command sets it, and the plugin picks it up without restarting OpenClaw:
 
 ```bash
 openclaw config set plugins.entries.fogar.config.gatewayDeviceId "$(jq -r .device_id ~/.fogar-gateway/data/openclaw-device.json)"
@@ -46,9 +46,9 @@ It ends up in the config as:
 { plugins: { entries: { fogar: { config: { gatewayDeviceId: "<64 hex>" } } } } }
 ```
 
-Si el gateway pierde su identidad (fichero borrado o inservible), cambia de id o conecta sin ella, y el plugin lo rechaza hasta que se actualice este valor: `fogar-gw status` lo verá como error, no como «plugin no instalado».
+If the gateway loses its identity (file deleted or unusable), it changes id or connects without one, and the plugin rejects it until this value is updated. `fogar-gw status` will show it as an error, not as "plugin not installed".
 
-## Desarrollo
+## Development
 
 ```bash
 npm ci --ignore-scripts
@@ -58,27 +58,27 @@ npm run build
 
 ## Releases
 
-Las saca `.github/workflows/release.yml` (release común de `fogarhome/.github`) al mergear en `main`, según el tipo de commit: `feat:` sube la menor y `fix:` el parche; `docs:`, `ci:`, `chore:` y `test:` no sacan versión. La skill es producto: un cambio en `skills/` que deba llegar a OpenClaw va como `feat(skill):` o `fix(skill):`, no `docs(skill):`. La versión no se cambia a mano: la release la escribe en `package.json`, su lock, `openclaw.plugin.json` y `PLUGIN_VERSION` (`src/families.ts`), y un test comprueba que coinciden.
+Releases are cut by `.github/workflows/release.yml` (the shared release workflow of `fogarhome/.github`) when merged to `main`, based on the commit type: `feat:` bumps the minor version and `fix:` the patch; `docs:`, `ci:`, `chore:` and `test:` do not cut a release. The skill is part of the product: a change in `skills/` that must reach OpenClaw goes as `feat(skill):` or `fix(skill):`, not `docs(skill):`. The version is never changed by hand: the release writes it to `package.json`, its lock file, `openclaw.plugin.json` and `PLUGIN_VERSION` (`src/families.ts`), and a test checks that they match.
 
-Cada release sube `fogarhome-openclaw-plugin-fogar-<versión>.tgz` (de `npm pack`, con `dist/` dentro), `SHA256SUMS` y una attestation de procedencia. Para instalarla:
+Each release uploads `fogarhome-openclaw-plugin-fogar-<version>.tgz` (from `npm pack`, with `dist/` inside), `SHA256SUMS` and a provenance attestation. To install it:
 
 ```bash
-gh release download v<versión> -R fogarhome/fogar-openclaw
+gh release download v<version> -R fogarhome/fogar-openclaw
 sha256sum -c SHA256SUMS
-gh attestation verify fogarhome-openclaw-plugin-fogar-<versión>.tgz -R fogarhome/fogar-openclaw --signer-repo fogarhome/.github
-openclaw plugins install npm-pack:./fogarhome-openclaw-plugin-fogar-<versión>.tgz --force
+gh attestation verify fogarhome-openclaw-plugin-fogar-<version>.tgz -R fogarhome/fogar-openclaw --signer-repo fogarhome/.github
+openclaw plugins install npm-pack:./fogarhome-openclaw-plugin-fogar-<version>.tgz --force
 ```
 
-## Instalarlo a mano
+## Manual installation
 
-En la máquina de OpenClaw (si es producción, avisa antes a quien la administre). Repo: https://github.com/fogarhome/fogar-openclaw
+On the OpenClaw machine (if it is production, warn whoever administers it first). Repo: https://github.com/fogarhome/fogar-openclaw
 
 ```bash
 git clone https://github.com/fogarhome/fogar-openclaw.git && cd fogar-openclaw
 npm ci --ignore-scripts && npm run build
 openclaw plugins install "$PWD"
-# y gatewayDeviceId en plugins.entries.fogar.config (ver «Configuración»)
+# and gatewayDeviceId in plugins.entries.fogar.config (see "Configuration")
 openclaw plugins inspect fogar --runtime
 ```
 
-Then `fogar-gw status` on the gateway should say "plugin Fogar v<version> (tv, ha)" within about a minute (for example `plugin Fogar v0.6.0 (tv, ha)`). Un agente con herramientas restringidas (`tools.allow`) no verá las `tv_*` hasta que se le permitan. Si la tele usaba el MCP `tv-canvas`, desactívalo para que no haya dos `tv_*`.
+Then `fogar-gw status` on the gateway should show "plugin Fogar v<version> (tv, ha)" within about a minute (for example `plugin Fogar v0.6.0 (tv, ha)`). An agent with restricted tools (`tools.allow`) will not see the `tv_*` tools until they are allowed. If the TV used the `tv-canvas` MCP, disable it so there are not two `tv_*` tools.
