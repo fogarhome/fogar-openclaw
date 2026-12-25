@@ -438,7 +438,7 @@ describe("plugin fogar", () => {
     });
   });
 
-  describe("automations is read and remove only where reminder_set is offered", () => {
+  describe("automations cannot create or change jobs where reminder_set is offered", () => {
     const home = "agent:main:fogar-home";
     const withReminder = (extra: Record<string, unknown> = {}) => ({
       tools: [{ ...catalog.tools[0], name: "reminder_set", level: "operate", ...extra }],
@@ -454,17 +454,17 @@ describe("plugin fogar", () => {
         f.hooks[1]!.handler({ toolName, params }, { sessionKey });
     }
 
-    it("blocks what is not reading or removing, also unknown or missing actions, and points to reminder_set", async () => {
+    it("blocks what is not reading, running or removing, also unknown or missing actions, and points to reminder_set", async () => {
       const run = await setUp();
       expect(AUTOMATIONS_BLOCK_REASON).toContain("reminder_set");
       for (const toolName of ["automations", "cron"]) {
         for (const action of [
-          ...["plan", "add", "update", "run", "wake", "bind", "scratch_set", "record_result", "next_check"],
+          ...["plan", "add", "update", "wake", "bind", "scratch_set", "record_result", "next_check"],
           ...["create", "LIST", "", undefined, null, ["list"]],
         ]) {
           expect(run({ action }, home, toolName)).toEqual(BLOCK);
         }
-        for (const action of ["status", "list", "get", "runs", "scratch_get", "remove"]) {
+        for (const action of ["status", "list", "get", "run", "runs", "scratch_get", "remove"]) {
           expect(run({ action }, home, toolName)).toBeUndefined();
         }
       }

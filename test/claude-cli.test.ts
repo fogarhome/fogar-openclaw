@@ -94,9 +94,10 @@ describe("automations through OpenClaw's loopback MCP server", () => {
     }
   });
 
-  it("list and remove run; add runs outside Fogar's conversations", async () => {
+  it("list, run and remove go through; add does too outside Fogar's conversations", async () => {
     const ran = { ran: 1, isError: false, text: "ran" };
     expect(await call("automations", "list")).toEqual(ran);
+    expect(await call("automations", "run")).toEqual(ran);
     expect(await call("automations", "remove")).toEqual(ran);
     expect(await call("automations", "add", "agent:main:other")).toEqual(ran);
   });

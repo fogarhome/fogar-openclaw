@@ -24,7 +24,7 @@
  * `check` and `sensitive` follows the check: the gateway's answer already includes the approval.
  *
  * OpenClaw's own `automations` tool: in a conversation that is offered `reminder_set`, a second
- * `before_tool_call` hook lets it only read and remove jobs, so new reminders go to the gateway.
+ * `before_tool_call` hook lets it only read, run and remove existing jobs, so new reminders go to the gateway.
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -55,10 +55,11 @@ const REASON_MAX = 200;
 const BLOCK_REASON = "Fogar did not allow this action.";
 /** OpenClaw's scheduler tool and its alias (OpenClaw 2026.12 reports both as `automations`). */
 const AUTOMATIONS_TOOLS: [string, ...string[]] = ["automations", "cron"];
-/** Its actions that only read or remove jobs. Any other, known or not, is blocked. */
-const AUTOMATIONS_ALLOWED: ReadonlySet<unknown> = new Set(["status", "list", "get", "runs", "scratch_get", "remove"]);
+/** Its actions that read, run or remove an existing job (`run` takes a job id and nothing that edits
+ * it). Any other, known or not, is blocked. */
+const AUTOMATIONS_ALLOWED: ReadonlySet<unknown> = new Set(["status", "list", "get", "run", "runs", "scratch_get", "remove"]);
 export const AUTOMATIONS_BLOCK_REASON =
-  "In Fogar conversations, automations can only be listed, read or removed. " +
+  "In Fogar conversations, existing automations can be listed, read, run or removed, but not created or changed. " +
   "To set a timer or reminder, use the reminder_set tool instead.";
 
 /** The approval OpenClaw asks for before a `sensitive` tool runs. Name and description come from
