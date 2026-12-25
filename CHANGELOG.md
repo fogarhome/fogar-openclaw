@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.6.0...v0.7.0) (2026-12-25)
+
+### Features
+
+* recordatorios de Fogar en lugar de automations (0.7.0) ([#25](https://github.com/fogarhome/fogar-openclaw/issues/25)) ([d2c5b85](https://github.com/fogarhome/fogar-openclaw/commit/d2c5b854c5258ad31be1dfd6e7d924136f111241)), references [#23](https://github.com/fogarhome/fogar-openclaw/issues/23) [#24](https://github.com/fogarhome/fogar-openclaw/issues/24)
+
 ## [0.6.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.5.0...v0.6.0) (2026-12-08)
 
 ### Features
