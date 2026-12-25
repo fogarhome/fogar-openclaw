@@ -459,12 +459,15 @@ describe("plugin fogar", () => {
       expect(AUTOMATIONS_BLOCK_REASON).toContain("reminder_set");
       for (const toolName of ["automations", "cron"]) {
         for (const action of [
-          ...["plan", "add", "update", "wake", "bind", "scratch_set", "record_result", "next_check"],
+          ...["plan", "add", "update", "wake", "bind"],
           ...["create", "LIST", "", undefined, null, ["list"]],
         ]) {
           expect(run({ action }, home, toolName)).toEqual(BLOCK);
         }
-        for (const action of ["status", "list", "get", "run", "runs", "scratch_get", "remove"]) {
+        for (const action of [
+          ...["status", "list", "get", "run", "runs", "remove"],
+          ...["scratch_get", "scratch_set", "record_result", "next_check"], // a running job, on itself
+        ]) {
           expect(run({ action }, home, toolName)).toBeUndefined();
         }
       }
@@ -489,6 +492,20 @@ describe("plugin fogar", () => {
         const run = await setUp(cat);
         expect(run({ action: "add" })).toBeUndefined();
       }
+    });
+
+    it("the last long wait is cut mid-turn: nothing is blocked from that moment", async () => {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      await f.call("fogar.catalog", withReminder());
+      const conn = new AbortController();
+      const poll = f.call("fogar.nextCall", { waitMs: 25_000 }, conn.signal);
+      const add = () =>
+        f.hooks[1]!.handler({ toolName: "automations", params: { action: "add" } }, { sessionKey: home });
+      expect(add()).toEqual(BLOCK);
+      conn.abort();
+      expect(add()).toBeUndefined();
+      await poll;
     });
 
     it("gateway gone for more than 60 s, or no gatewayDeviceId after a reload: nothing is blocked", async () => {

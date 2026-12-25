@@ -56,8 +56,12 @@ const BLOCK_REASON = "Fogar did not allow this action.";
 /** OpenClaw's scheduler tool and its alias (OpenClaw 2026.12 reports both as `automations`). */
 const AUTOMATIONS_TOOLS: [string, ...string[]] = ["automations", "cron"];
 /** Its actions that read, run or remove an existing job (`run` takes a job id and nothing that edits
- * it). Any other, known or not, is blocked. */
-const AUTOMATIONS_ALLOWED: ReadonlySet<unknown> = new Set(["status", "list", "get", "run", "runs", "scratch_get", "remove"]);
+ * it), and those a running job uses on itself: OpenClaw refuses them outside that run and ignores any
+ * other job id. A job may run in a Fogar conversation. Any other action, known or not, is blocked. */
+const AUTOMATIONS_ALLOWED: ReadonlySet<unknown> = new Set([
+  ...["status", "list", "get", "run", "runs", "remove"],
+  ...["scratch_get", "scratch_set", "record_result", "next_check"],
+]);
 export const AUTOMATIONS_BLOCK_REASON =
   "In Fogar conversations, existing automations can be listed, read, run or removed, but not created or changed. " +
   "To set a timer or reminder, use the reminder_set tool instead.";
