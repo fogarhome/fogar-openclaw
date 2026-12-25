@@ -6,11 +6,12 @@
  * Descriptions and schemas are not here: they come from the device, through the gateway, in every
  * `fogar.catalog`.
  *
- * No device offers `ha`: the gateway itself serves it (Home Assistant). To the plugin it is one more
- * family; its tools carry `check` in the catalog (the gateway decides every call).
+ * No device offers `ha` (Home Assistant) nor `reminders` (timers and reminders): the gateway itself
+ * serves them. To the plugin they are two more families; `ha_act` carries `check` in the catalog (the
+ * gateway decides every call).
  */
 
-export const PLUGIN_VERSION = "0.6.0";
+export const PLUGIN_VERSION = "0.7.0";
 
 export const FAMILIES = {
   tv: [
@@ -43,6 +44,7 @@ export const FAMILIES = {
     "tv_events",
   ],
   ha: ["ha_overview", "ha_search", "ha_act"],
+  reminders: ["reminder_set", "reminder_list", "reminder_cancel"],
 } as const satisfies Record<string, readonly string[]>;
 
 export const ALL_NAMES: string[] = Object.values(FAMILIES).flat();
