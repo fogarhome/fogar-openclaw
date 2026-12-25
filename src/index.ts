@@ -22,6 +22,9 @@
  * first, through the same queue (`kind: "check"`), and the gateway answers allow, approval or deny
  * for that very call. Anything but a clear allow or approval blocks the call. A tool with both
  * `check` and `sensitive` follows the check: the gateway's answer already includes the approval.
+ *
+ * OpenClaw's own `automations` tool: in a conversation that is offered `reminder_set`, a second
+ * `before_tool_call` hook lets it only read, run and remove existing jobs, so new reminders go to the gateway.
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
@@ -50,6 +53,14 @@ const DESCRIPTION_MAX = 512;
 export const APPROVAL_TIMEOUT_MS = 120_000;
 const REASON_MAX = 200;
 const BLOCK_REASON = "Fogar did not allow this action.";
+/** OpenClaw's scheduler tool and its alias (OpenClaw 2026.12 reports both as `automations`). */
+const AUTOMATIONS_TOOLS: [string, ...string[]] = ["automations", "cron"];
+/** Its actions that read, run or remove an existing job (`run` takes a job id and nothing that edits
+ * it). Any other, known or not, is blocked. */
+const AUTOMATIONS_ALLOWED: ReadonlySet<unknown> = new Set(["status", "list", "get", "run", "runs", "scratch_get", "remove"]);
+export const AUTOMATIONS_BLOCK_REASON =
+  "In Fogar conversations, existing automations can be listed, read, run or removed, but not created or changed. " +
+  "To set a timer or reminder, use the reminder_set tool instead.";
 
 /** The approval OpenClaw asks for before a `sensitive` tool runs. Name and description come from
  * the device's catalog; the call's arguments are never shown (they may be private). */
@@ -251,6 +262,17 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
       return { requireApproval: approvalFor(spec) };
     },
     { matcher: ALL_NAMES as [string, ...string[]] }, // never empty: families.ts has tools
+  );
+
+  api.on(
+    "before_tool_call",
+    (event, ctx) => {
+      // Without a device id the factory offers nothing, even with a catalog inherited on reload.
+      if (deviceId === undefined || !state.toolFor(ctx.sessionKey, "reminder_set")) return undefined;
+      if (AUTOMATIONS_ALLOWED.has(event.params?.action)) return undefined;
+      return { block: true as const, blockReason: AUTOMATIONS_BLOCK_REASON };
+    },
+    { matcher: AUTOMATIONS_TOOLS },
   );
 
   // Al parar o recargar el plugin: suelta las esperas y cierra las llamadas abiertas. El estado

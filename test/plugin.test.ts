@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import entry, { APPROVAL_TIMEOUT_MS, CAPABILITIES, CARRY_KEY, registerFogar } from "../src/index.js";
+import entry, { APPROVAL_TIMEOUT_MS, AUTOMATIONS_BLOCK_REASON, CAPABILITIES, CARRY_KEY, registerFogar } from "../src/index.js";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "../src/families.js";
 import { FogarState } from "../src/state.js";
 
@@ -165,7 +165,7 @@ describe("plugin fogar", () => {
     expect(CAPABILITIES).toContain("sensitive_approval");
     expect(CAPABILITIES).toContain("call_check");
     expect(FAMILIES).not.toHaveProperty("ui");
-    expect(Object.keys(FAMILIES)).toEqual(["tv", "ha"]);
+    expect(Object.keys(FAMILIES)).toEqual(["tv", "ha", "reminders"]);
   });
 
   describe("checked tools ask the gateway before they run", () => {
@@ -380,11 +380,11 @@ describe("plugin fogar", () => {
       return { f, hook: hook! };
     }
 
-    it("registers one before_tool_call hook limited to Fogar's tool names", async () => {
+    it("registers a before_tool_call hook limited to Fogar's tool names, and another for automations", async () => {
       const { f, hook } = await setUp({ tv_state: "read" });
-      expect(f.hooks).toHaveLength(1);
-      expect(hook.name).toBe("before_tool_call");
+      expect(f.hooks.map((h) => h.name)).toEqual(["before_tool_call", "before_tool_call"]);
       expect(hook.opts.matcher).toEqual(ALL_NAMES);
+      expect(f.hooks[1]!.opts.matcher).toEqual(["automations", "cron"]);
     });
 
     it("a sensitive tool: critical approval, once or deny, with the device's description and no args", async () => {
@@ -435,6 +435,79 @@ describe("plugin fogar", () => {
       };
       expect(r.requireApproval.title.length).toBeLessThanOrEqual(80);
       expect(r.requireApproval.description.length).toBeLessThanOrEqual(512);
+    });
+  });
+
+  describe("automations cannot create or change jobs where reminder_set is offered", () => {
+    const home = "agent:main:fogar-home";
+    const withReminder = (extra: Record<string, unknown> = {}) => ({
+      tools: [{ ...catalog.tools[0], name: "reminder_set", level: "operate", ...extra }],
+      audiences: catalog.audiences,
+    });
+    const BLOCK = { block: true, blockReason: AUTOMATIONS_BLOCK_REASON };
+    async function setUp(cat: Record<string, unknown> = withReminder()) {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      await f.call("fogar.catalog", cat);
+      void f.call("fogar.nextCall", { waitMs: 0 });
+      return (params: unknown, sessionKey: string | undefined = home, toolName = "automations") =>
+        f.hooks[1]!.handler({ toolName, params }, { sessionKey });
+    }
+
+    it("blocks what is not reading, running or removing, also unknown or missing actions, and points to reminder_set", async () => {
+      const run = await setUp();
+      expect(AUTOMATIONS_BLOCK_REASON).toContain("reminder_set");
+      for (const toolName of ["automations", "cron"]) {
+        for (const action of [
+          ...["plan", "add", "update", "wake", "bind", "scratch_set", "record_result", "next_check"],
+          ...["create", "LIST", "", undefined, null, ["list"]],
+        ]) {
+          expect(run({ action }, home, toolName)).toEqual(BLOCK);
+        }
+        for (const action of ["status", "list", "get", "run", "runs", "scratch_get", "remove"]) {
+          expect(run({ action }, home, toolName)).toBeUndefined();
+        }
+      }
+      expect(run(undefined)).toEqual(BLOCK);
+    });
+
+    it("other conversations are untouched", async () => {
+      const run = await setUp();
+      expect(run({ action: "add" }, "agent:main:other")).toBeUndefined();
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      expect(f.hooks[1]!.handler({ toolName: "automations", params: { action: "add" } }, {})).toBeUndefined();
+    });
+
+    it("without reminder_set on offer right now, nothing is blocked", async () => {
+      for (const cat of [
+        catalog,
+        withReminder({ online: false }),
+        withReminder({ level: "manage" }),
+        withReminder({ visibility: "person:u1" }),
+      ]) {
+        const run = await setUp(cat);
+        expect(run({ action: "add" })).toBeUndefined();
+      }
+    });
+
+    it("gateway gone for more than 60 s, or no gatewayDeviceId after a reload: nothing is blocked", async () => {
+      vi.useFakeTimers();
+      try {
+        const run = await setUp();
+        expect(run({ action: "add" })).toEqual(BLOCK);
+        const unset = fakeApi({});
+        const other = registerFogar(unset.api as never); // inherits the catalog
+        expect(other.toolFor(home, "reminder_set")).toBeDefined();
+        expect(
+          unset.hooks[1]!.handler({ toolName: "automations", params: { action: "add" } }, { sessionKey: home }),
+        ).toBeUndefined();
+        other.close();
+        vi.advanceTimersByTime(60_001);
+        expect(run({ action: "add" })).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 
