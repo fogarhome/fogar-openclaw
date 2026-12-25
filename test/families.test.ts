@@ -31,6 +31,10 @@ describe("families", () => {
     expect(existsSync(new URL("../skills/fogar-ui", import.meta.url))).toBe(false);
   });
 
+  it("reminders is the gateway's own family", () => {
+    expect(FAMILIES.reminders).toEqual(["reminder_set", "reminder_list", "reminder_cancel"]);
+  });
+
   it("one version everywhere", () => {
     expect(PLUGIN_VERSION).toBe(pkg.version);
     expect(PLUGIN_VERSION).toBe(manifest.version);
