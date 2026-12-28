@@ -25,6 +25,9 @@
  *
  * OpenClaw's own `automations` tool: in a conversation that is offered `reminder_set`, a second
  * `before_tool_call` hook lets it only read, run and remove existing jobs, so new reminders go to the gateway.
+ *
+ * OpenClaw's session tools (`SESSION_TOOLS`: `sessions_list`, `sessions_history`, `sessions_send`…): a
+ * third hook blocks them in Fogar's household conversation, whatever OpenClaw's own settings say.
  */
 
 import { createHash } from "node:crypto";
@@ -66,6 +69,19 @@ const AUTOMATIONS_ALLOWED: ReadonlySet<unknown> = new Set([
 export const AUTOMATIONS_BLOCK_REASON =
   "In Fogar conversations, existing automations can be listed, read, run or removed, but not created or changed. " +
   "To set a timer or reminder, use the reminder_set tool instead.";
+
+/** OpenClaw's tools that reach other conversations, or open new ones that would be out of this block's
+ * reach, and `presence` (people, their devices, addresses and rough location): its `group:sessions` in
+ * 2026.12.5 without `github_*`, `suggest_task` and `dismiss_task`. Blocked in the household conversation whatever OpenClaw's `tools.sessions` settings
+ * say. A hook matcher takes exact names only, no patterns: test/sessions-block.test.ts reads the group
+ * from the installed OpenClaw and fails when a new tool appears there, until it is added here or
+ * listed in the test as harmless. */
+export const SESSION_TOOLS: [string, ...string[]] = [
+  "sessions", "sessions_create", "sessions_list", "sessions_history", "sessions_search", "sessions_send",
+  "sessions_spawn", "sessions_yield", "session_status", "session_project", "subagents", "agents_wait",
+  "conversations_list", "conversations_send", "conversations_turn", "presence",
+];
+export const SESSIONS_BLOCK_REASON = "This tool is not available in this conversation.";
 
 /** The Fogar gateway shows at most 500 characters of an approval's description (it cuts the rest):
  * the whole of it fits, counted in UTF-16 units (never fewer than code points, which the gateway
@@ -407,6 +423,15 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
       return { block: true as const, blockReason: AUTOMATIONS_BLOCK_REASON };
     },
     { matcher: AUTOMATIONS_TOOLS },
+  );
+
+  // Fogar's household conversation (where a guest may speak at the TV) never reaches other sessions,
+  // with or without a gateway, a catalog or a config (`FogarState.isHousehold`).
+  api.on(
+    "before_tool_call",
+    (_event, ctx) =>
+      state.isHousehold(ctx.sessionKey) ? { block: true as const, blockReason: SESSIONS_BLOCK_REASON } : undefined,
+    { matcher: SESSION_TOOLS },
   );
 
   // Al parar o recargar el plugin: suelta las esperas y cierra las llamadas abiertas. El estado

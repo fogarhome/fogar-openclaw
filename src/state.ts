@@ -43,6 +43,9 @@ export const MAX_WAITERS = 4;
 const MIN_TIMEOUT_S = 1;
 const MAX_TIMEOUT_S = 60;
 const CODE = /^[a-z_]{1,64}$/;
+/** The key of every Fogar conversation, household or private: `agent:<agent>:fogar-<id>`
+ * (`session_key_for` in fogar-gateway's `services/conversations.py`). OpenClaw lowercases keys. */
+const FOGAR_KEY = /^agent:[^:]+:fogar-/i;
 
 /** Nivel efectivo de una herramienta (ya con el suelo del gateway). `unknown`: llegó un valor
  * que no es ninguno de los cuatro. Sin `level` (gateway ≤ 5.3) la herramienta se ofrece como antes. */
@@ -356,6 +359,17 @@ export class FogarState {
       seen.add(t.name);
       return true;
     });
+  }
+
+  /** Whether `sessionKey` is Fogar's household conversation, for the `sessions_*` block in `index.ts`:
+   * by the audience the gateway announced (even if it is gone now), or else by the key's shape
+   * (`FOGAR_KEY`): a Fogar conversation not announced (cold start, older than the gateway's window, no
+   * gateway) counts as the household's. A person's private one (`person:<id>`) never does, nor any key
+   * that is not Fogar's. */
+  isHousehold(sessionKey: string | undefined): boolean {
+    if (!sessionKey) return false;
+    const audience = this.audiences.get(sessionKey);
+    return audience === undefined ? FOGAR_KEY.test(sessionKey) : !audience.startsWith("person:");
   }
 
   /** The tool `name` as offered to `sessionKey` right now, or undefined (`before_tool_call`). */

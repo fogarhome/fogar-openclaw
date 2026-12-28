@@ -1,5 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import entry, { APPROVAL_TIMEOUT_MS, AUTOMATIONS_BLOCK_REASON, CAPABILITIES, CARRY_KEY, registerFogar } from "../src/index.js";
+import entry, {
+  APPROVAL_TIMEOUT_MS,
+  AUTOMATIONS_BLOCK_REASON,
+  CAPABILITIES,
+  CARRY_KEY,
+  SESSION_TOOLS,
+  registerFogar,
+} from "../src/index.js";
 import { ALL_NAMES, FAMILIES, PLUGIN_VERSION } from "../src/families.js";
 import { FogarState } from "../src/state.js";
 
@@ -685,11 +692,12 @@ describe("plugin fogar", () => {
       return { f, hook: hook! };
     }
 
-    it("registers a before_tool_call hook limited to Fogar's tool names, and another for automations", async () => {
+    it("registers before_tool_call hooks for Fogar's tool names, for automations and for session tools", async () => {
       const { f, hook } = await setUp({ tv_state: "read" });
-      expect(f.hooks.map((h) => h.name)).toEqual(["before_tool_call", "before_tool_call"]);
+      expect(f.hooks.map((h) => h.name)).toEqual(["before_tool_call", "before_tool_call", "before_tool_call"]);
       expect(hook.opts.matcher).toEqual(ALL_NAMES);
       expect(f.hooks[1]!.opts.matcher).toEqual(["automations", "cron"]);
+      expect(f.hooks[2]!.opts.matcher).toEqual(SESSION_TOOLS);
     });
 
     it("a sensitive tool: critical approval, once or deny, with what the call will do and the device's description", async () => {
