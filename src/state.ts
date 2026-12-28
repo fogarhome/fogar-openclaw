@@ -17,8 +17,10 @@
  *   no se quede sin herramientas. Si aún así no hay catálogo (arranque en frío), a un gateway que
  *   lo entiende (`catalogAware`) se le pide con `needCatalog: true` en `fogar.nextCall`: la primera
  *   vez en el acto, después solo marcando cada respuesta (un catálogo rechazado no hace bucle).
- * - Cada espera dura ≤ MAX_WAIT_MS (25 s): una espera abierta es trabajo admitido y OpenClaw la
- *   deja acabar antes de desmontar la instancia vieja, dentro de un plazo de 60 s.
+ * - Cada espera dura ≤ MAX_WAIT_MS (25 s). Con una instancia gestionada `index.ts` contesta la espera
+ *   con `respond` y no la deja como trabajo admitido, así que una recarga no la espera: `close()` (en
+ *   `stop`/`onDispose`) la suelta con `{ call: null }`. Sin instancia gestionada sí es trabajo
+ *   admitido y OpenClaw la deja acabar antes de desmontar la instancia vieja (plazo de 60 s).
  */
 
 import { randomUUID } from "node:crypto";
