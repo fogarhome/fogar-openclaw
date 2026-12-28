@@ -273,15 +273,17 @@ export class FogarState {
       typeof waitMs === "number" && Number.isFinite(waitMs)
         ? Math.min(Math.max(waitMs, 0), MAX_WAIT_MS)
         : MAX_WAIT_MS;
-    this.notePoll();
     const reply = (call: QueuedCall | null) =>
       catalogAware && !this.hasCatalog ? { call, needCatalog: true as const } : { call };
+    // A request already cut off takes nothing from the queue nor spends the catalog ask, and does not
+    // count as a sign of life: its answer would reach no one.
+    if (signal?.aborted) return Promise.resolve(reply(null));
+    this.notePoll();
     const next = this.queue.shift();
     if (next) return Promise.resolve(reply(next));
-    // Una petición ya cortada no gasta el aviso: su respuesta no llegaría a nadie.
-    const askNow = catalogAware && !this.hasCatalog && !this.askedCatalog && !signal?.aborted;
+    const askNow = catalogAware && !this.hasCatalog && !this.askedCatalog;
     if (askNow) this.askedCatalog = true;
-    if (askNow || wait === 0 || signal?.aborted || this.waiters.length >= MAX_WAITERS) {
+    if (askNow || wait === 0 || this.waiters.length >= MAX_WAITERS) {
       return Promise.resolve(reply(null));
     }
 
@@ -397,7 +399,9 @@ export class FogarState {
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(call.callId, { call, settle, timer });
 
-      const waiter = this.waiters[0];
+      // The newest wait: an older one may be left from a connection that dropped without its
+      // signal aborting (OpenClaw does not abort a plugin method's signal on every socket close).
+      const waiter = this.waiters.at(-1);
       if (waiter) {
         waiter.deliver(call);
       } else {

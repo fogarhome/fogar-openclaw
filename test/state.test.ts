@@ -247,9 +247,9 @@ describe("FogarState", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(extraDone).toBe(true);
     expect(await extra).toEqual({ call: null });
-    // las que esperan siguen recibiendo llamadas
+    // las que esperan siguen recibiendo llamadas (la más reciente primero)
     const pending = state.call(req(), 20);
-    const { call } = await open[0];
+    const { call } = await open[MAX_WAITERS - 1];
     expect(call?.tool).toBe("tv_state");
     state.result({ callId: call!.callId, ok: true, result: 1 });
     expect(await pending).toEqual({ ok: true, result: 1 });
@@ -460,13 +460,13 @@ describe("FogarState", () => {
     expect(state.result({ callId: id, ok: true, result: 1 })).toBe("unknown");
   });
 
-  it("two open polls get two calls, in order", async () => {
+  it("two open polls get two calls, the newest poll first", async () => {
     const first = openPoll(state);
     const second = openPoll(state);
     void state.call(req("tv_state"), 20);
     void state.call(req("tv_toast"), 20);
-    expect((await first).call?.tool).toBe("tv_state");
-    expect((await second).call?.tool).toBe("tv_toast");
+    expect((await second).call?.tool).toBe("tv_state");
+    expect((await first).call?.tool).toBe("tv_toast");
     expect(state.queued()).toBe(0);
   });
 
