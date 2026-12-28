@@ -387,7 +387,7 @@ describe("plugin fogar", () => {
       expect(f.hooks[1]!.opts.matcher).toEqual(["automations", "cron"]);
     });
 
-    it("a sensitive tool: critical approval, once or deny, with the device's description and no args", async () => {
+    it("a sensitive tool: critical approval, once or deny, with what the call will do and the device's description", async () => {
       const { f, hook } = await setUp({ tv_screenshot: "sensitive", tv_state: "read" });
       const offered = f.tools[0].factory({ sessionKey: home }) as { name: string }[];
       expect(offered.map((t) => t.name)).toEqual(["tv_screenshot", "tv_state"]);
@@ -397,12 +397,11 @@ describe("plugin fogar", () => {
       ) as { requireApproval: Record<string, unknown> };
       expect(result.requireApproval).toEqual({
         title: "Fogar: tv_screenshot",
-        description: "tv_screenshot desc",
+        description: 'Qué se hará:\n"secret" (no declarado): "pin-1234"\n\ntv_screenshot desc',
         severity: "critical",
         allowedDecisions: ["allow-once", "deny"],
         timeoutMs: APPROVAL_TIMEOUT_MS,
       });
-      expect(JSON.stringify(result)).not.toContain("pin-1234");
     });
 
     it("read/operate tools: no decision; not offered to that session (or manage): blocked", async () => {

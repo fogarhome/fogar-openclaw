@@ -27,6 +27,7 @@
  * `before_tool_call` hook lets it only read, run and remove existing jobs, so new reminders go to the gateway.
  */
 
+import { createHash } from "node:crypto";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import type {
   AnyAgentTool,
@@ -66,16 +67,117 @@ export const AUTOMATIONS_BLOCK_REASON =
   "In Fogar conversations, existing automations can be listed, read, run or removed, but not created or changed. " +
   "To set a timer or reminder, use the reminder_set tool instead.";
 
-/** The approval OpenClaw asks for before a `sensitive` tool runs. Name and description come from
- * the device's catalog; the call's arguments are never shown (they may be private). */
-export function approvalFor(spec: CatalogTool) {
+/** The Fogar gateway shows at most 500 characters of an approval's description (it cuts the rest):
+ * the whole of it fits, counted in UTF-16 units (never fewer than code points, which the gateway
+ * counts), and the call's arguments take about `ARGS_TEXT_MAX` of it. */
+const APPROVAL_TEXT_MAX = Math.min(DESCRIPTION_MAX, 500);
+const ARGS_TEXT_MAX = 400;
+const ARG_TEXT_MIN = 60; // what each argument gets at least, while there is room
+const KEY_TEXT_MAX = 40;
+/** Shown escaped (`\uXXXX`) instead of as is: controls, format and bidi characters, separators other
+ * than the plain space, and every default-ignorable or blank-looking mark (fillers, variation
+ * selectors…). An argument's name shows only printable ASCII as is (`NAME_SEEN`): a look-alike name
+ * cannot pass for the one the schema declares. */
+const UNSEEN = /(?! )[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+const NAME_SEEN = /[^\x20-\x7e]/gu;
+/** What OpenClaw would escape in the device's description, making it too long: shown as a space. */
+const WIDE_BLANKS = /(?! )[\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
+
+const escapeUnseen = (s: string, unseen = UNSEEN) =>
+  s.replace(unseen, (c) => {
+    const cp = c.codePointAt(0)!;
+    return cp > 0xffff ? `\\u{${cp.toString(16)}}` : `\\u${cp.toString(16).padStart(4, "0")}`;
+  });
+
+/** The longest prefix of `s`, whole code points only, that fits in `max` UTF-16 units. */
+function fit(s: string, max: number): string {
+  let out = "";
+  for (const c of s) {
+    if (out.length + c.length > max) break;
+    out += c;
+  }
+  return out;
+}
+
+function asJson(v: unknown): string {
+  try {
+    return JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)) ?? String(v);
+  } catch {
+    return "?";
+  }
+}
+
+/** What this very call will do, for whoever approves it: one line per argument, `"name": value` in
+ * JSON with unseen characters escaped. The arguments the tool's schema declares go first, in its
+ * order, and share the room among themselves; the others get what is left, marked as not declared.
+ * One that does not fit is cut and says its length and a short fingerprint; those with no room left
+ * are counted. `cut` is true if anything was left out. */
+export function argsText(params: unknown, declared: readonly string[] = []): { text: string; cut: boolean } {
+  const p = params ?? {};
+  let entries: [string, unknown][];
+  let first = 0; // how many of `entries` are declared
+  if (typeof p === "object" && !Array.isArray(p)) {
+    const own = Object.keys(p);
+    const known = declared.filter((k) => Object.hasOwn(p, k));
+    first = known.length;
+    entries = [...known, ...own.filter((k) => !declared.includes(k))].map((k) => [k, (p as Record<string, unknown>)[k]]);
+  } else {
+    entries = [["", p]];
+  }
+  // User-facing (es).
+  if (entries.length === 0) return { text: "(sin argumentos)", cut: false };
+  const lines: string[] = [];
+  let used = 0;
+  let cut = false;
+  for (const [i, [key, value]] of entries.entries()) {
+    const left = (i < first ? first : entries.length) - i;
+    const room = ARGS_TEXT_MAX - used;
+    if (room < ARG_TEXT_MIN + 20) {
+      const rest = entries.length - i;
+      lines.push(`(y ${rest} argumento${rest === 1 ? "" : "s"} más que no caben)`);
+      cut = true;
+      break;
+    }
+    const share = Math.max(ARG_TEXT_MIN, Math.floor(room / left));
+    const mark = i >= first && declared.length > 0 ? " (no declarado)" : "";
+    const label = key === "" && entries.length === 1 ? "" : `${escapeUnseen(asJson(key), NAME_SEEN)}${mark}: `;
+    const keyCut = label.length > KEY_TEXT_MAX + mark.length;
+    const shortLabel = keyCut ? `${fit(label, KEY_TEXT_MAX - 3)}…${mark}: ` : label;
+    const raw = asJson(value);
+    let line = shortLabel + escapeUnseen(raw);
+    if (keyCut || line.length > share) {
+      cut = true;
+      const print = createHash("sha256").update(raw).update("\0").update(key).digest("hex").slice(0, 12);
+      const keyNote = ` (nombre cortado, huella ${print})`;
+      if (line.length + keyNote.length <= share) {
+        line += keyNote;
+      } else {
+        const total = Array.from(typeof value === "string" ? value : raw).length;
+        const note = `… (${total} caracteres${keyCut ? ", nombre cortado" : ""}, huella ${print})`;
+        line = fit(line, share - note.length) + note;
+      }
+    }
+    lines.push(line);
+    used += line.length + 1;
+  }
+  return { text: lines.join("\n"), cut };
+}
+
+/** The approval OpenClaw asks for before a `sensitive` tool runs: what this call will do
+ * (`argsText`, with a warning first if part of it was cut), then the description the device gives in
+ * its catalog, cleaned (`clean`). */
+export function approvalFor(spec: CatalogTool, params: unknown) {
+  const props = spec.inputSchema.properties;
+  const declared = typeof props === "object" && props !== null && !Array.isArray(props) ? Object.keys(props) : [];
+  const { text, cut } = argsText(params, declared);
+  // User-facing (es).
+  const what = `${cut ? "Qué se hará (resumido: hay partes cortadas):" : "Qué se hará:"}\n${text}`;
+  const room = APPROVAL_TEXT_MAX - what.length - 2;
+  const about = fit(clean(spec.description, DESCRIPTION_MAX, true).replace(WIDE_BLANKS, " "), room);
   return {
-    title: `Fogar: ${spec.name}`.slice(0, TITLE_MAX),
+    title: clean(`Fogar: ${spec.name}`, TITLE_MAX, false),
     // User-facing (es) fallback.
-    description: (spec.description.trim() || "Una acción sensible de un aparato de Fogar.").slice(
-      0,
-      DESCRIPTION_MAX,
-    ),
+    description: `${what}\n\n${about || fit("Una acción sensible de un aparato de Fogar.", room)}`,
     severity: "critical" as const,
     allowedDecisions: ["allow-once", "deny"] as Array<"allow-once" | "deny">,
     timeoutMs: APPROVAL_TIMEOUT_MS,
@@ -264,7 +366,7 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
           .then((outcome) => decide(outcome, spec.name));
       }
       if (spec.level !== "sensitive") return undefined;
-      return { requireApproval: approvalFor(spec) };
+      return { requireApproval: approvalFor(spec, event.params) };
     },
     { matcher: ALL_NAMES as [string, ...string[]] }, // never empty: families.ts has tools
   );
