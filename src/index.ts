@@ -212,14 +212,24 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
   const detachWaits = typeof api.lifecycle?.onDispose === "function";
   api.registerGatewayMethod(
     "fogar.nextCall",
-    onlyGateway(deviceId, ({ params, signal, respond }) => {
-      const reply = state.nextCall(params?.waitMs, signal, params?.catalogAware === true);
+    onlyGateway(deviceId, ({ params, signal, client, respond }) => {
+      // OpenClaw (2026.12) does not abort a plugin method's `signal` when the client goes away (it is
+      // undefined unless an operator access policy applies), and `respond` to a closed connection
+      // neither throws nor tells. What does abort, on the socket's `close`, is
+      // `client.connectionSignal`: the wait ends with it, so a dropped gateway counts as lost at once
+      // (see `FogarState.nextCall`). The state removes its listener when the wait ends, so the
+      // long-lived connection signal collects no listeners; nor does it keep the short-lived
+      // `AbortSignal.any` composites (used only when both signals exist) alive once they are dropped.
+      const gone = client?.connectionSignal;
+      const lost = signal && gone ? AbortSignal.any([signal, gone]) : (signal ?? gone);
+      const reply = state.nextCall(params?.waitMs, lost, params?.catalogAware === true);
       if (!detachWaits) return reply;
       void reply.then((r) => {
         try {
           respond(true, r);
         } catch {
-          // The request is gone; a call it carried ends like any unanswered one (`timeout` or `close`).
+          // OpenClaw 2026.12 does not throw here; if a host does, a call it carried ends like any
+          // unanswered one (`timeout` or `close`).
         }
       });
       return undefined;

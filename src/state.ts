@@ -5,8 +5,10 @@
  *
  * Reglas:
  * - El gateway está «vivo» si tiene una espera abierta o la tuvo hace ≤ OFFLINE_AFTER_MS. Si
- *   una espera se corta (su `signal` aborta: cayó la conexión) y no queda otra, está perdido
- *   en el acto. Sin gateway no se ofrecen herramientas y una llamada da `fogar_unavailable`.
+ *   una espera se corta (su `signal` aborta: `index.ts` le da la de la conexión, que OpenClaw
+ *   aborta al cerrarse el socket) y no queda otra, está perdido en el acto. Una petición que llega
+ *   ya cortada no cuenta como espera ni se lleva nada de la cola. Sin gateway no se ofrecen
+ *   herramientas y una llamada da `fogar_unavailable`.
  * - Lo que queda en cola sin gateway se drena con `fogar_unavailable`; lo ya entregado acaba,
  *   como mucho, en `timeout` (timeout_s + 5 s). Ninguna llamada queda colgada.
  * - Cada llamada se resuelve una sola vez; un `fogar.result` de una llamada desconocida,
@@ -195,15 +197,17 @@ export class FogarState {
       typeof waitMs === "number" && Number.isFinite(waitMs)
         ? Math.min(Math.max(waitMs, 0), MAX_WAIT_MS)
         : MAX_WAIT_MS;
-    this.notePoll();
     const reply = (call: QueuedCall | null) =>
       catalogAware && !this.hasCatalog ? { call, needCatalog: true as const } : { call };
+    // Una petición ya cortada (su conexión cerró antes de llegar aquí): su respuesta no llegaría a
+    // nadie, así que no cuenta como espera, no se lleva una llamada de la cola ni gasta el aviso.
+    if (signal?.aborted) return Promise.resolve(reply(null));
+    this.notePoll();
     const next = this.queue.shift();
     if (next) return Promise.resolve(reply(next));
-    // Una petición ya cortada no gasta el aviso: su respuesta no llegaría a nadie.
-    const askNow = catalogAware && !this.hasCatalog && !this.askedCatalog && !signal?.aborted;
+    const askNow = catalogAware && !this.hasCatalog && !this.askedCatalog;
     if (askNow) this.askedCatalog = true;
-    if (askNow || wait === 0 || signal?.aborted || this.waiters.length >= MAX_WAITERS) {
+    if (askNow || wait === 0 || this.waiters.length >= MAX_WAITERS) {
       return Promise.resolve(reply(null));
     }
 

@@ -428,6 +428,58 @@ describe("FogarState", () => {
     expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
   });
 
+  it("two polls on one connection that closes: lost at once, the queue drains, no listener left", async () => {
+    state.setCatalog(catalog);
+    const conn = new AbortController();
+    const add = vi.spyOn(conn.signal, "addEventListener");
+    const remove = vi.spyOn(conn.signal, "removeEventListener");
+    const a = openPoll(state, conn.signal);
+    const b = openPoll(state, conn.signal);
+    conn.abort();
+    expect(await a).toEqual({ call: null });
+    expect(await b).toEqual({ call: null });
+    expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);
+    expect(await state.call(req(), 20)).toEqual({ ok: false, error: "fogar_unavailable" });
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("many polls on one long-lived connection leave no listener behind", async () => {
+    const conn = new AbortController();
+    let live = 0;
+    const add = conn.signal.addEventListener.bind(conn.signal);
+    const remove = conn.signal.removeEventListener.bind(conn.signal);
+    conn.signal.addEventListener = ((...a: Parameters<typeof add>) => (live++, add(...a))) as typeof add;
+    conn.signal.removeEventListener = ((...a: Parameters<typeof remove>) => (live--, remove(...a))) as typeof remove;
+    for (let i = 0; i < 100; i++) {
+      const first = state.nextCall(1000, conn.signal); // ends with a call
+      const second = state.nextCall(MAX_WAIT_MS, conn.signal); // ends by its own timer
+      const done = state.call(req(), 20);
+      const { call } = await first;
+      expect(state.result({ callId: call!.callId, ok: true })).toBe("ok");
+      await done;
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+      expect(await second).toEqual({ call: null });
+    }
+    expect(live).toBe(0);
+  });
+
+  it("a poll whose connection is already closed: no wait, no queued call taken, no liveness", async () => {
+    state.setCatalog(catalog);
+    await state.nextCall(0); // the gateway was here: a call gets queued
+    const pending = state.call(req(), 60);
+    expect(state.queued()).toBe(1);
+    const conn = new AbortController();
+    conn.abort();
+    await vi.advanceTimersByTimeAsync(OFFLINE_AFTER_MS - 1000);
+    expect(await state.nextCall(MAX_WAIT_MS, conn.signal)).toEqual({ call: null });
+    expect(state.queued()).toBe(1); // the call stays for a live poll
+    // and the dead request did not count as a poll: offline at 60 s from the last real one
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);
+    expect(await pending).toEqual({ ok: false, error: "fogar_unavailable" });
+  });
+
   it("one dropped poll is not a loss while the other is open", async () => {
     state.setCatalog(catalog);
     const a = new AbortController();
