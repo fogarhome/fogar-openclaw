@@ -62,13 +62,14 @@ npm run build
 
 Releases are cut by `.github/workflows/release.yml` (the shared release workflow of `fogarhome/.github`) when merged to `main`, based on the commit type: `feat:` bumps the minor version and `fix:` the patch; `docs:`, `ci:`, `chore:` and `test:` do not cut a release. The skill is part of the product: a change in `skills/` that must reach OpenClaw goes as `feat(skill):` or `fix(skill):`, not `docs(skill):`. The version is never changed by hand: the release writes it to `package.json`, its lock file, `openclaw.plugin.json` and `PLUGIN_VERSION` (`src/families.ts`), and a test checks that they match.
 
-Each release uploads `fogarhome-openclaw-plugin-fogar-<version>.tgz` (from `npm pack`, with `dist/` inside), `SHA256SUMS` and a provenance attestation. To install it:
+Each release uploads `fogarhome-openclaw-plugin-fogar-<version>.tgz` (from `npm pack`, with `dist/` inside), `SHA256SUMS` and a provenance attestation. To install it (each step only if the previous one passed; the attestation must come from the shared release workflow run on `main`):
 
 ```bash
-gh release download v<version> -R fogarhome/fogar-openclaw
-sha256sum -c SHA256SUMS
-gh attestation verify fogarhome-openclaw-plugin-fogar-<version>.tgz -R fogarhome/fogar-openclaw --signer-repo fogarhome/.github
-openclaw plugins install npm-pack:./fogarhome-openclaw-plugin-fogar-<version>.tgz --force
+gh release download v<version> -R fogarhome/fogar-openclaw &&
+  sha256sum -c SHA256SUMS &&
+  gh attestation verify fogarhome-openclaw-plugin-fogar-<version>.tgz -R fogarhome/fogar-openclaw \
+    --signer-workflow fogarhome/.github/.github/workflows/release.yml --source-ref refs/heads/main &&
+  openclaw plugins install npm-pack:./fogarhome-openclaw-plugin-fogar-<version>.tgz --force
 ```
 
 ## Manual installation
