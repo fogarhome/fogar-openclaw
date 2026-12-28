@@ -305,11 +305,28 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
     SCOPE,
   );
 
+  // With a managed instance (`api.lifecycle.onDispose`) the long wait is not admitted work: the
+  // handler returns at once and answers through `respond`. OpenClaw counts a gateway call as admitted
+  // until the promise its handler returns settles, and a reload waits for admitted calls before it
+  // stops services and disposes the old instance; an open wait would hold every reload (and the new
+  // agent runs queued behind it) for up to MAX_WAIT_MS. Detached, the reload goes straight to
+  // `stop`/`onDispose`, whose `close()` answers the open waits with `{ call: null }`. The gateway sees
+  // the same replies. Without a managed instance (tests, other hosts) the promise is returned as before.
+  const detachWaits = typeof api.lifecycle?.onDispose === "function";
   api.registerGatewayMethod(
     "fogar.nextCall",
-    onlyGateway(deviceId, ({ params, signal }) =>
-      state.nextCall(params?.waitMs, signal, params?.catalogAware === true),
-    ),
+    onlyGateway(deviceId, ({ params, signal, respond }) => {
+      const reply = state.nextCall(params?.waitMs, signal, params?.catalogAware === true);
+      if (!detachWaits) return reply;
+      void reply.then((r) => {
+        try {
+          respond(true, r);
+        } catch {
+          // The request is gone; a call it carried ends like any unanswered one (`timeout` or `close`).
+        }
+      });
+      return undefined;
+    }),
     SCOPE,
   );
 
@@ -385,7 +402,8 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
   // Al parar o recargar el plugin: suelta las esperas y cierra las llamadas abiertas. El estado
   // sigue usable si OpenClaw vuelve a arrancar el servicio (rollback): start no hace nada.
   // `onDispose` es lo que pide `reload.turnHandover` (la instancia vieja se desmonta tras sus
-  // llamadas admitidas); `close` es idempotente, así que no importa cuál llegue primero.
+  // llamadas admitidas, entre las que ya no están las esperas: ver `fogar.nextCall`); `close` es
+  // idempotente, así que no importa cuál llegue primero.
   api.registerService({ id: "fogar", start() {}, stop: () => state.close() });
   api.lifecycle?.onDispose?.(() => state.close());
 

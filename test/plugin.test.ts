@@ -16,7 +16,8 @@ const gatewayClient = (deviceId: string | null = GW) => ({
   connect: { client: { id: "gateway-client", mode: "backend" }, device: deviceId ? { id: deviceId } : undefined },
 });
 
-function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }) {
+/** `managed: false` is a host without a managed instance: no `api.lifecycle`. */
+function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }, { managed = true } = {}) {
   const methods = new Map<string, { handler: Handler; opts: Record<string, unknown> }>();
   const tools: { factory: (ctx: Record<string, unknown>) => unknown; opts: Record<string, unknown> }[] = [];
   const services: { id: string; start: () => void; stop?: () => void }[] = [];
@@ -26,29 +27,38 @@ function fakeApi(pluginConfig: Record<string, unknown> = { gatewayDeviceId: GW }
   const api = {
     pluginConfig,
     on: (name: string, handler: Hook, opts: Record<string, unknown>) => hooks.push({ name, handler, opts }),
-    lifecycle: { onDispose: (fn: () => void) => (disposers.push(fn), () => undefined) },
+    ...(managed && { lifecycle: { onDispose: (fn: () => void) => (disposers.push(fn), () => undefined) } }),
     registerGatewayMethod: (name: string, handler: Handler, opts: Record<string, unknown>) =>
       methods.set(name, { handler, opts }),
     registerTool: (factory: (ctx: Record<string, unknown>) => unknown, opts: Record<string, unknown>) =>
       tools.push({ factory, opts }),
     registerService: (service: { id: string; start: () => void; stop?: () => void }) => services.push(service),
   };
-  /** Llama a un método como lo haría el gateway: devuelve [ok, payload, error]. */
-  const call = async (
+  /** Llama a un método como lo haría OpenClaw: devuelve [ok, payload, error] cuando llega la
+   * respuesta, sea por `respond` (también más tarde) o por el valor devuelto si no es undefined. */
+  const call = (
     name: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
     client: unknown = gatewayClient(),
-  ) => {
-    let responded: unknown[] | undefined;
-    const value = await methods.get(name)!.handler({
-      params,
-      signal,
-      client,
-      respond: (...a: unknown[]) => (responded = a),
+  ) =>
+    new Promise<unknown[]>((resolve, reject) => {
+      let responded = false;
+      const respond = (...a: unknown[]) => {
+        if (!responded) resolve(a);
+        responded = true;
+      };
+      let value: unknown;
+      try {
+        value = methods.get(name)!.handler({ params, signal, client, respond });
+      } catch (e) {
+        reject(e);
+        return;
+      }
+      Promise.resolve(value).then((v) => {
+        if (!responded && v !== undefined) respond(true, v);
+      }, reject);
     });
-    return responded ?? [true, value];
-  };
   return { api, methods, tools, services, disposers, hooks, call };
 }
 
@@ -131,6 +141,157 @@ describe("plugin fogar", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("long waits and reload (managed instance)", () => {
+    type Exec = { execute: (id: string, params: unknown) => Promise<{ details: unknown }> };
+    const home = { sessionKey: "agent:main:fogar-home" };
+    /** Calls the nextCall handler directly: what it returns and what it sent through `respond`. */
+    const open = (f: ReturnType<typeof fakeApi>, params: Record<string, unknown>) => {
+      const responses: unknown[][] = [];
+      const returned = f.methods.get("fogar.nextCall")!.handler({
+        params,
+        client: gatewayClient(),
+        respond: (...a: unknown[]) => responses.push(a),
+      });
+      return { returned, responses };
+    };
+
+    it("the handler returns at once (nothing admitted for OpenClaw to wait on) and answers through respond", async () => {
+      vi.useFakeTimers();
+      try {
+        const f = fakeApi();
+        state = registerFogar(f.api as never);
+        await f.call("fogar.catalog", catalog);
+        const wait = open(f, { waitMs: 25_000 });
+        expect(wait.returned).toBeUndefined();
+        expect(state.gatewayAlive()).toBe(true);
+        const [tool] = f.tools[0].factory(home) as Exec[];
+        const running = tool.execute("tc1", { action: "open" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(wait.responses).toHaveLength(1);
+        const [ok, payload] = wait.responses[0] as [boolean, { call: Record<string, unknown> }];
+        expect(ok).toBe(true);
+        expect(payload.call).toMatchObject({ toolCallId: "tc1", tool: "tv_netflix", args: { action: "open" } });
+        // a delivered call is answered as before
+        expect(await f.call("fogar.result", { callId: payload.call.callId, ok: true, result: 1 })).toEqual([
+          true,
+          { ok: true },
+        ]);
+        expect((await running).details).toEqual({ ok: true, result: 1 });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("an idle wait still ends with { call: null } after its waitMs", async () => {
+      vi.useFakeTimers();
+      try {
+        const f = fakeApi();
+        state = registerFogar(f.api as never);
+        const wait = open(f, { waitMs: 25_000 });
+        await vi.advanceTimersByTimeAsync(24_999);
+        expect(wait.responses).toEqual([]);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(wait.responses).toEqual([[true, { call: null }]]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a queued call or a catalog request is answered through respond too, with the same payload", async () => {
+      const f = fakeApi();
+      state = registerFogar(f.api as never);
+      const ask = open(f, { waitMs: 25_000, catalogAware: true });
+      await Promise.resolve();
+      expect(ask.responses).toEqual([[true, { call: null, needCatalog: true }]]);
+      await f.call("fogar.catalog", catalog);
+      void open(f, { waitMs: 0 }); // the gateway was here a moment ago
+      const [tool] = f.tools[0].factory(home) as Exec[];
+      void tool.execute("tc2", {});
+      const next = open(f, { waitMs: 25_000 });
+      expect(next.returned).toBeUndefined();
+      await Promise.resolve();
+      expect(next.responses).toHaveLength(1);
+      expect((next.responses[0][1] as { call: { toolCallId: string } }).call.toolCallId).toBe("tc2");
+    });
+
+    it("onDispose releases the open waits at once with { call: null } and ends delivered calls in timeout", async () => {
+      vi.useFakeTimers();
+      try {
+        const f = fakeApi();
+        state = registerFogar(f.api as never);
+        await f.call("fogar.catalog", catalog);
+        const first = open(f, { waitMs: 25_000 });
+        const [tool] = f.tools[0].factory(home) as Exec[];
+        const delivered = tool.execute("tc1", {}); // goes to the first wait
+        await vi.advanceTimersByTimeAsync(0);
+        const second = open(f, { waitMs: 25_000 });
+        const delivered2 = tool.execute("tc2", {}); // goes to the second wait
+        await vi.advanceTimersByTimeAsync(0);
+        const third = open(f, { waitMs: 25_000 }); // still open at dispose
+        f.disposers[0]();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(first.responses).toHaveLength(1);
+        expect(second.responses).toHaveLength(1);
+        expect(third.responses).toEqual([[true, { call: null }]]);
+        // the gateway already has both and may still run them: timeout, not "not done"
+        expect((await delivered).details).toEqual({ ok: false, error: "timeout" });
+        expect((await delivered2).details).toEqual({ ok: false, error: "timeout" });
+        // no call is left in the state and nothing else is sent later
+        expect(state.queued()).toBe(0);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(third.responses).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a respond that throws (request gone) breaks nothing: the call ends like an unanswered one", async () => {
+      vi.useFakeTimers();
+      try {
+        const f = fakeApi();
+        state = registerFogar(f.api as never);
+        await f.call("fogar.catalog", catalog);
+        f.methods.get("fogar.nextCall")!.handler({
+          params: { waitMs: 25_000 },
+          client: gatewayClient(),
+          respond: () => {
+            throw new Error("connection closed");
+          },
+        });
+        const [tool] = f.tools[0].factory(home) as Exec[];
+        const running = tool.execute("tc1", {});
+        await vi.advanceTimersByTimeAsync(20_000 + 5_000);
+        expect((await running).details).toEqual({ ok: false, error: "timeout" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("without api.lifecycle the handler returns the wait's promise as before (admitted work)", async () => {
+      vi.useFakeTimers();
+      try {
+        const f = fakeApi(undefined, { managed: false });
+        state = registerFogar(f.api as never);
+        expect(f.disposers).toHaveLength(0);
+        await f.call("fogar.catalog", catalog);
+        const wait = open(f, { waitMs: 25_000 });
+        expect(wait.returned).toBeInstanceOf(Promise);
+        const [tool] = f.tools[0].factory(home) as Exec[];
+        const running = tool.execute("tc1", {});
+        const reply = (await wait.returned) as { call: Record<string, unknown> };
+        expect(reply.call).toMatchObject({ toolCallId: "tc1" });
+        expect(wait.responses).toEqual([]);
+        const idle = open(f, { waitMs: 25_000 });
+        f.services[0].stop!();
+        expect(await idle.returned).toEqual({ call: null });
+        expect(idle.responses).toEqual([]);
+        expect((await running).details).toEqual({ ok: false, error: "timeout" }); // the gateway has it
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("a reloaded instance inherits the catalog: a turn that moves to it keeps its tools", async () => {
