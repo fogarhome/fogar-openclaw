@@ -5,8 +5,10 @@
  *
  * Reglas:
  * - El gateway está «vivo» si tiene una espera abierta o la tuvo hace ≤ OFFLINE_AFTER_MS. Si
- *   una espera se corta (su `signal` aborta: cayó la conexión) y no queda otra, está perdido
- *   en el acto. Sin gateway no se ofrecen herramientas y una llamada da `fogar_unavailable`.
+ *   una espera se corta (su `signal` aborta: `index.ts` le da la de la conexión, que OpenClaw
+ *   aborta al cerrarse el socket) y no queda otra, está perdido en el acto. Una petición que llega
+ *   ya cortada no cuenta como espera ni se lleva nada de la cola. Sin gateway no se ofrecen
+ *   herramientas y una llamada da `fogar_unavailable`.
  * - Lo que queda en cola sin gateway se drena con `fogar_unavailable`; lo ya entregado acaba,
  *   como mucho, en `timeout` (timeout_s + 5 s), también al cerrar: el gateway aún puede ejecutarlo.
  *   Ninguna llamada queda colgada.
@@ -278,8 +280,9 @@ export class FogarState {
         : MAX_WAIT_MS;
     const reply = (call: QueuedCall | null) =>
       catalogAware && !this.hasCatalog ? { call, needCatalog: true as const } : { call };
-    // A request already cut off takes nothing from the queue nor spends the catalog ask, and does not
-    // count as a sign of life: its answer would reach no one.
+    // A request already cut off (its connection closed before it got here) takes nothing from the
+    // queue nor spends the catalog ask, and does not count as a sign of life: its answer would reach
+    // no one.
     if (signal?.aborted) return Promise.resolve(reply(null));
     this.notePoll();
     const next = this.queue.shift();
@@ -403,7 +406,7 @@ export class FogarState {
       this.pending.set(call.callId, { call, settle, timer });
 
       // The newest wait: an older one may be left from a connection that dropped without its
-      // signal aborting (OpenClaw does not abort a plugin method's signal on every socket close).
+      // signal aborting (a host without `client.connectionSignal`: see `fogar.nextCall` in index.ts).
       const waiter = this.waiters.at(-1);
       if (waiter) {
         waiter.deliver(call);

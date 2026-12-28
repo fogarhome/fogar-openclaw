@@ -147,11 +147,16 @@ describe("plugin fogar", () => {
     type Exec = { execute: (id: string, params: unknown) => Promise<{ details: unknown }> };
     const home = { sessionKey: "agent:main:fogar-home" };
     /** Calls the nextCall handler directly: what it returns and what it sent through `respond`. */
-    const open = (f: ReturnType<typeof fakeApi>, params: Record<string, unknown>) => {
+    const open = (
+      f: ReturnType<typeof fakeApi>,
+      params: Record<string, unknown>,
+      { connectionSignal, signal }: { connectionSignal?: AbortSignal; signal?: AbortSignal } = {},
+    ) => {
       const responses: unknown[][] = [];
       const returned = f.methods.get("fogar.nextCall")!.handler({
         params,
-        client: gatewayClient(),
+        ...(signal && { signal }),
+        client: { ...gatewayClient(), ...(connectionSignal && { connectionSignal }) },
         respond: (...a: unknown[]) => responses.push(a),
       });
       return { returned, responses };
@@ -267,6 +272,145 @@ describe("plugin fogar", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    describe("the gateway's connection closes (client.connectionSignal aborts)", () => {
+      /** A call straight on the state, as a turn that already holds the tool would make it. */
+      const ask = () =>
+        state!.call(
+          { toolCallId: "tcX", tool: "tv_netflix", args: {}, sessionKey: home.sessionKey, agentId: undefined, runId: undefined },
+          20,
+        );
+
+      it("with its two waits open: lost at once, no tools offered, a call held by a turn fails right away", async () => {
+        vi.useFakeTimers();
+        try {
+          const f = fakeApi();
+          state = registerFogar(f.api as never);
+          await f.call("fogar.catalog", catalog);
+          const conn = new AbortController();
+          const a = open(f, { waitMs: 25_000 }, { connectionSignal: conn.signal });
+          const b = open(f, { waitMs: 25_000 }, { connectionSignal: conn.signal });
+          expect(a.returned).toBeUndefined();
+          const [tool] = f.tools[0].factory(home) as Exec[]; // a turn that already has the tool
+          conn.abort();
+          await vi.advanceTimersByTimeAsync(0);
+          // the same replies as before go out (OpenClaw drops them on a closed socket)
+          expect(a.responses).toEqual([[true, { call: null }]]);
+          expect(b.responses).toEqual([[true, { call: null }]]);
+          expect(state.gatewayAlive()).toBe(false);
+          expect(f.tools[0].factory(home)).toBeNull();
+          expect((await tool.execute("tc1", {})).details).toEqual({ ok: false, error: "fogar_unavailable" });
+          // the gateway reconnects: a wait on the new connection brings everything back
+          void open(f, { waitMs: 25_000 }, { connectionSignal: new AbortController().signal });
+          expect(f.tools[0].factory(home)).not.toBeNull();
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("a call delivered to one wait just before the close still ends in timeout; the next one fails at once", async () => {
+        vi.useFakeTimers();
+        try {
+          const f = fakeApi();
+          state = registerFogar(f.api as never);
+          await f.call("fogar.catalog", catalog);
+          const conn = new AbortController();
+          void open(f, { waitMs: 25_000 }, { connectionSignal: conn.signal });
+          const b = open(f, { waitMs: 25_000 }, { connectionSignal: conn.signal });
+          const [tool] = f.tools[0].factory(home) as Exec[];
+          const delivered = tool.execute("tc1", {}); // to the newest wait
+          await vi.advanceTimersByTimeAsync(0);
+          expect(b.responses).toHaveLength(1); // sent while the connection was still open
+          conn.abort(); // the other wait drops: lost
+          expect(await ask()).toEqual({ ok: false, error: "fogar_unavailable" });
+          // the gateway may have got tc1 (and may still answer it), so it is left to its timeout
+          await vi.advanceTimersByTimeAsync(20_000 + 5_000);
+          expect((await delivered).details).toEqual({ ok: false, error: "timeout" });
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("a request whose connection is already closed: { call: null } at once, the queued call stays", async () => {
+        vi.useFakeTimers();
+        try {
+          const f = fakeApi();
+          state = registerFogar(f.api as never);
+          await f.call("fogar.catalog", catalog);
+          void open(f, { waitMs: 0 }); // the gateway was here a moment ago
+          const [tool] = f.tools[0].factory(home) as Exec[];
+          void tool.execute("tc1", {}).catch(() => undefined);
+          expect(state.queued()).toBe(1);
+          const dead = new AbortController();
+          dead.abort();
+          const late = open(f, { waitMs: 25_000 }, { connectionSignal: dead.signal });
+          await vi.advanceTimersByTimeAsync(0);
+          expect(late.responses).toEqual([[true, { call: null }]]);
+          expect(state.queued()).toBe(1);
+          const live = open(f, { waitMs: 25_000 }, { connectionSignal: new AbortController().signal });
+          await vi.advanceTimersByTimeAsync(0);
+          expect((live.responses[0][1] as { call: { toolCallId: string } }).call.toolCallId).toBe("tc1");
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("thousands of waits on one connection leave no listener on it", async () => {
+        vi.useFakeTimers();
+        try {
+          const f = fakeApi();
+          state = registerFogar(f.api as never);
+          await f.call("fogar.catalog", catalog);
+          const conn = new AbortController();
+          let live = 0;
+          const add = conn.signal.addEventListener.bind(conn.signal);
+          const remove = conn.signal.removeEventListener.bind(conn.signal);
+          conn.signal.addEventListener = ((...x: Parameters<typeof add>) => (live++, add(...x))) as typeof add;
+          conn.signal.removeEventListener = ((...x: Parameters<typeof remove>) => (live--, remove(...x))) as typeof remove;
+          for (let i = 0; i < 2000; i++) open(f, { waitMs: 10 }, { connectionSignal: conn.signal });
+          expect(live).toBe(4); // at most MAX_WAITERS open; the rest answer at once without a listener
+          await vi.advanceTimersByTimeAsync(10);
+          expect(live).toBe(0);
+          for (let i = 0; i < 1000; i++) {
+            const w = open(f, { waitMs: 25_000 }, { connectionSignal: conn.signal });
+            void ask().catch(() => undefined);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(w.responses).toHaveLength(1);
+          }
+          expect(live).toBe(0);
+        } finally {
+          vi.useRealTimers();
+        }
+      });
+
+      it("with a request signal too, either one aborting ends the wait as lost", async () => {
+        const f = fakeApi();
+        state = registerFogar(f.api as never);
+        await f.call("fogar.catalog", catalog);
+        for (const which of ["request", "connection"] as const) {
+          const req = new AbortController();
+          const conn = new AbortController();
+          const w = open(f, { waitMs: 25_000 }, { signal: req.signal, connectionSignal: conn.signal });
+          expect(state.gatewayAlive()).toBe(true);
+          (which === "request" ? req : conn).abort();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(w.responses).toEqual([[true, { call: null }]]);
+          expect(state.gatewayAlive()).toBe(false);
+        }
+      });
+
+      it("without api.lifecycle (the wait's promise is returned) the close is seen just the same", async () => {
+        const f = fakeApi(undefined, { managed: false });
+        state = registerFogar(f.api as never);
+        await f.call("fogar.catalog", catalog);
+        const conn = new AbortController();
+        const w = open(f, { waitMs: 25_000 }, { connectionSignal: conn.signal });
+        conn.abort();
+        expect(await w.returned).toEqual({ call: null });
+        expect(state.gatewayAlive()).toBe(false);
+      });
     });
 
     it("without api.lifecycle the handler returns the wait's promise as before (admitted work)", async () => {
