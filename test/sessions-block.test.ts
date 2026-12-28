@@ -7,6 +7,7 @@
  *
  * The list of tools comes from the installed OpenClaw's `group:sessions`: a new tool there fails the
  * first test until it is blocked (`SESSION_TOOLS` in src/index.ts) or listed below as harmless.
+ * On top of that, the household allows only Fogar's tools, web_search and web_fetch (last test).
  */
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { SESSIONS_BLOCK_REASON, registerFogar } from "../src/index.js";
+import { ALL_NAMES } from "../src/families.js";
 import type { FogarState } from "../src/state.js";
 
 const home = "agent:main:fogar-home";
@@ -44,6 +46,7 @@ describe("OpenClaw's session tools in Fogar's household conversation", () => {
   let hooks: typeof import("openclaw/plugin-sdk/hook-runtime");
   let sessionTools: string[];
   let state: FogarState | undefined;
+  let loaded: Record<string, unknown>[] = [];
   const execute = vi.fn(async () => ({ content: [{ type: "text", text: "ran" }] }));
 
   beforeAll(async () => {
@@ -99,6 +102,7 @@ describe("OpenClaw's session tools in Fogar's household conversation", () => {
       {},
     );
     if (catalog !== undefined) expect(state.setCatalog(catalog)).toBe(true);
+    loaded = typedHooks;
     hooks.initializeGlobalHookRunner({ hooks: [], typedHooks, plugins: [] } as never);
     return state;
   }
@@ -124,7 +128,8 @@ describe("OpenClaw's session tools in Fogar's household conversation", () => {
     for (const name of sessionTools.filter((t) => !NOT_BLOCKED.includes(t))) {
       expect([name, await call(name, home)]).toEqual([name, blocked()]);
     }
-    for (const name of NOT_BLOCKED) expect([name, await call(name, home)]).toEqual([name, RAN]);
+    // Not session tools, but not Fogar's either: the household allowlist blocks them too (see below).
+    for (const name of NOT_BLOCKED) expect([name, await call(name, home)]).toEqual([name, blocked()]);
     expect(typeof SESSIONS_BLOCK_REASON).toBe("string");
     expect(SESSIONS_BLOCK_REASON).not.toMatch(/household|guest|person|private|fogar-/i);
   });
@@ -161,5 +166,33 @@ describe("OpenClaw's session tools in Fogar's household conversation", () => {
     expect(await call("sessions_list", home)).toEqual(blocked());
     expect(await call("sessions_list", "agent:main:fogar-older")).toEqual(blocked());
     expect(await call("sessions_list", ana)).toEqual(RAN);
+  });
+
+  it("in the household only Fogar's tools, web_search, web_fetch and Tool Search's controls run", async () => {
+    const s = load(undefined, announced);
+    void s.nextCall(0); // the gateway is there: tv_state is on offer
+    const others = [
+      ...["read", "exec", "process", "write", "memory_search", "memory_get", "message", "agents_list"],
+      ...["automations", "cron", "x_search", "browser", "gateway", "wait", "another_plugin_tool"],
+    ];
+    for (const key of [home, "agent:main:fogar-unannounced"]) {
+      for (const name of others) expect([key, name, await call(name, key)]).toEqual([key, name, blocked()]);
+    }
+    for (const name of ["tv_state", "web_search", "web_fetch", "tool_search", "tool_describe", "dispatch_action"]) {
+      expect([name, await call(name, home)]).toEqual([name, RAN]);
+    }
+    for (const key of [ana, "agent:main:main", "agent:main:telegram:direct:123"]) {
+      for (const name of ["read", "exec", "message", "automations", "presence"]) {
+        expect([key, name, await call(name, key)]).toEqual([key, name, RAN]);
+      }
+    }
+    // What an agent closed by the gateway has (fogar-gateway `closed_agents.GROUPS`: web_search,
+    // web_fetch, tv_*, ha_*, reminder_*) is never blocked by the allowlist, offered or not.
+    const all = loaded.filter((h) => h.hookName === "before_tool_call" && h.matcher === undefined);
+    expect(all).toHaveLength(1);
+    const allow = all[0]!.handler as (e: object, c: object) => unknown;
+    for (const toolName of [...ALL_NAMES, "web_search", "web_fetch"]) {
+      expect([toolName, allow({ toolName, params: {} }, { sessionKey: home })]).toEqual([toolName, undefined]);
+    }
   });
 });

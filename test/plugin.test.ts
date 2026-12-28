@@ -692,9 +692,10 @@ describe("plugin fogar", () => {
       return { f, hook: hook! };
     }
 
-    it("registers before_tool_call hooks for Fogar's tool names, for automations and for session tools", async () => {
+    it("registers before_tool_call hooks for Fogar's tool names, automations, session tools and all", async () => {
       const { f, hook } = await setUp({ tv_state: "read" });
-      expect(f.hooks.map((h) => h.name)).toEqual(["before_tool_call", "before_tool_call", "before_tool_call"]);
+      expect(f.hooks.map((h) => h.name)).toEqual(Array(4).fill("before_tool_call"));
+      expect(f.hooks[3]!.opts?.matcher).toBeUndefined();
       expect(hook.opts.matcher).toEqual(ALL_NAMES);
       expect(f.hooks[1]!.opts.matcher).toEqual(["automations", "cron"]);
       expect(f.hooks[2]!.opts.matcher).toEqual(SESSION_TOOLS);

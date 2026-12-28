@@ -27,7 +27,8 @@
  * `before_tool_call` hook lets it only read, run and remove existing jobs, so new reminders go to the gateway.
  *
  * OpenClaw's session tools (`SESSION_TOOLS`: `sessions_list`, `sessions_history`, `sessions_send`…): a
- * third hook blocks them in Fogar's household conversation, whatever OpenClaw's own settings say.
+ * third hook blocks them in Fogar's household conversation, whatever OpenClaw's own settings say. A
+ * fourth one, with no matcher, lets only this plugin's tools, web_search and web_fetch run there.
  */
 
 import { createHash } from "node:crypto";
@@ -82,6 +83,14 @@ export const SESSION_TOOLS: [string, ...string[]] = [
   "conversations_list", "conversations_send", "conversations_turn", "presence",
 ];
 export const SESSIONS_BLOCK_REASON = "This tool is not available in this conversation.";
+/** All the household conversation may use besides this plugin's tools (`ALL_NAMES`): what an agent
+ * closed by the Fogar gateway has (its `closed_agents.GROUPS`: web, tv, home, reminders), and the
+ * controls of OpenClaw's Tool Search, whose `dispatch_action` runs each tool through the same
+ * `before_tool_call` hooks under that tool's own name. Exact names. */
+const HOUSEHOLD_ALLOWED: ReadonlySet<string> = new Set([
+  ...ALL_NAMES,
+  ...["web_search", "web_fetch", "tool_search", "tool_describe", "dispatch_action"],
+]);
 
 /** The Fogar gateway shows at most 500 characters of an approval's description (it cuts the rest):
  * the whole of it fits, counted in UTF-16 units (never fewer than code points, which the gateway
@@ -432,6 +441,14 @@ export function registerFogar(api: Api, carry: Carry = processCarry()): FogarSta
     (_event, ctx) =>
       state.isHousehold(ctx.sessionKey) ? { block: true as const, blockReason: SESSIONS_BLOCK_REASON } : undefined,
     { matcher: SESSION_TOOLS },
+  );
+
+  // And no tool at all there but Fogar's, web_search and web_fetch (`HOUSEHOLD_ALLOWED`): no matcher,
+  // so the hook sees every tool, also those of other plugins or of a later OpenClaw.
+  api.on("before_tool_call", (event, ctx) =>
+    state.isHousehold(ctx.sessionKey) && !HOUSEHOLD_ALLOWED.has(event.toolName)
+      ? { block: true as const, blockReason: SESSIONS_BLOCK_REASON }
+      : undefined,
   );
 
   // Al parar o recargar el plugin: suelta las esperas y cierra las llamadas abiertas. El estado
