@@ -152,7 +152,8 @@ function makeTool(state: FogarState, spec: CatalogTool, ctx: OpenClawPluginToolC
     name: spec.name,
     label: spec.name,
     description: spec.description,
-    // El esquema llega del aparato (JSON Schema ya validado por el gateway), no de TypeBox.
+    // The schema comes from the device (or the gateway), not from TypeBox: validated by the gateway,
+    // and a device's only offered if it uses simple keywords (`offerable` in state.ts).
     parameters: spec.inputSchema as AnyAgentTool["parameters"],
     async execute(toolCallId, params, signal) {
       const outcome = await state.call(
