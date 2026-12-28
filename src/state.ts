@@ -8,7 +8,8 @@
  *   una espera se corta (su `signal` aborta: cayó la conexión) y no queda otra, está perdido
  *   en el acto. Sin gateway no se ofrecen herramientas y una llamada da `fogar_unavailable`.
  * - Lo que queda en cola sin gateway se drena con `fogar_unavailable`; lo ya entregado acaba,
- *   como mucho, en `timeout` (timeout_s + 5 s). Ninguna llamada queda colgada.
+ *   como mucho, en `timeout` (timeout_s + 5 s), también al cerrar: el gateway aún puede ejecutarlo.
+ *   Ninguna llamada queda colgada.
  * - Cada llamada se resuelve una sola vez; un `fogar.result` de una llamada desconocida,
  *   cerrada o vencida se rechaza.
  * - Argumentos y resultados nunca salen de aquí a un log: este módulo no registra nada.
@@ -416,7 +417,7 @@ export class FogarState {
     return this.queue.length;
   }
 
-  /** Cierre del plugin: suelta esperas y cierra toda llamada con `fogar_unavailable`. */
+  /** Cierre del plugin: suelta esperas y cierra toda llamada (`failAll`). */
   close(): void {
     clearTimeout(this.offlineTimer);
     for (const w of [...this.waiters]) w.deliver(null);
@@ -444,9 +445,13 @@ export class FogarState {
     this.queue = [];
   }
 
+  /** Only what never left the queue certainly did not happen (`fogar_unavailable`). A call already
+   * handed to the gateway may still run there: it ends as `timeout`, as it would have later, so the
+   * agent is not told it failed. */
   private failAll() {
+    const queued = new Set(this.queue);
     for (const entry of [...this.pending.values()]) {
-      entry.settle({ ok: false, error: "fogar_unavailable" });
+      entry.settle({ ok: false, error: queued.has(entry.call) ? "fogar_unavailable" : "timeout" });
     }
     this.queue = [];
   }

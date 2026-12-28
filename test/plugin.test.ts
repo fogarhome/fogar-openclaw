@@ -92,7 +92,7 @@ describe("plugin fogar", () => {
     expect(f.tools[0].opts.names).toEqual(ALL_NAMES);
   });
 
-  it("the service stop closes the state: open calls end with fogar_unavailable", async () => {
+  it("the service stop closes the state: a call already delivered ends with timeout", async () => {
     vi.useFakeTimers();
     try {
       const f = fakeApi();
@@ -106,7 +106,7 @@ describe("plugin fogar", () => {
       const running = tool.execute("tc1", {});
       await poll;
       f.services[0].stop!();
-      expect((await running).details).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect((await running).details).toEqual({ ok: false, error: "timeout" });
     } finally {
       vi.useRealTimers();
     }
@@ -127,7 +127,7 @@ describe("plugin fogar", () => {
       await poll;
       f.disposers[0]();
       f.services[0].stop!();
-      expect((await running).details).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect((await running).details).toEqual({ ok: false, error: "timeout" });
     } finally {
       vi.useRealTimers();
     }

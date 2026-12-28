@@ -368,7 +368,7 @@ describe("FogarState", () => {
       void openPoll(state);
       const closed = state.check(req("ha_act"));
       state.close();
-      expect(await closed).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect(await closed).toEqual({ ok: false, error: "timeout" }); // delivered: blocks all the same
       const ac = new AbortController();
       void state.nextCall(MAX_WAIT_MS);
       const aborted = state.check(req("ha_act"), ac.signal);
@@ -568,7 +568,7 @@ describe("FogarState", () => {
       const { call } = await poll;
       state.close();
       state.close();
-      expect(await pending).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect(await pending).toEqual({ ok: false, error: "timeout" }); // delivered: maybe done
       expect(state.result({ callId: call!.callId, ok: true })).toBe("unknown");
     });
   });
