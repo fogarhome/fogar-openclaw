@@ -11,7 +11,7 @@
  * gateway decides every call).
  */
 
-export const PLUGIN_VERSION = "0.7.0";
+export const PLUGIN_VERSION = "0.7.1";
 
 export const FAMILIES = {
   tv: [

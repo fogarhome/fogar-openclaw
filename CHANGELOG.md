@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.1](https://github.com/fogarhome/fogar-openclaw/compare/v0.7.0...v0.7.1) (2026-12-29)
+
+### Bug Fixes
+
+* **state:** recargas en 3 s y la conversación de la casa más cerrada ([#27](https://github.com/fogarhome/fogar-openclaw/issues/27)) ([e73ae94](https://github.com/fogarhome/fogar-openclaw/commit/e73ae9424c730fc02e198ede69c2765e68a7ee61))
+
 ## [0.7.0](https://github.com/fogarhome/fogar-openclaw/compare/v0.6.0...v0.7.0) (2026-12-25)
 
 ### Features
