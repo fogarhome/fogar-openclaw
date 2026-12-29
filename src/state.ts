@@ -5,10 +5,13 @@
  *
  * Reglas:
  * - El gateway está «vivo» si tiene una espera abierta o la tuvo hace ≤ OFFLINE_AFTER_MS. Si
- *   una espera se corta (su `signal` aborta: cayó la conexión) y no queda otra, está perdido
- *   en el acto. Sin gateway no se ofrecen herramientas y una llamada da `fogar_unavailable`.
+ *   una espera se corta (su `signal` aborta: `index.ts` le da la de la conexión, que OpenClaw
+ *   aborta al cerrarse el socket) y no queda otra, está perdido en el acto. Una petición que llega
+ *   ya cortada no cuenta como espera ni se lleva nada de la cola. Sin gateway no se ofrecen
+ *   herramientas y una llamada da `fogar_unavailable`.
  * - Lo que queda en cola sin gateway se drena con `fogar_unavailable`; lo ya entregado acaba,
- *   como mucho, en `timeout` (timeout_s + 5 s). Ninguna llamada queda colgada.
+ *   como mucho, en `timeout` (timeout_s + 5 s), también al cerrar: el gateway aún puede ejecutarlo.
+ *   Ninguna llamada queda colgada.
  * - Cada llamada se resuelve una sola vez; un `fogar.result` de una llamada desconocida,
  *   cerrada o vencida se rechaza.
  * - Argumentos y resultados nunca salen de aquí a un log: este módulo no registra nada.
@@ -17,12 +20,14 @@
  *   no se quede sin herramientas. Si aún así no hay catálogo (arranque en frío), a un gateway que
  *   lo entiende (`catalogAware`) se le pide con `needCatalog: true` en `fogar.nextCall`: la primera
  *   vez en el acto, después solo marcando cada respuesta (un catálogo rechazado no hace bucle).
- * - Cada espera dura ≤ MAX_WAIT_MS (25 s): una espera abierta es trabajo admitido y OpenClaw la
- *   deja acabar antes de desmontar la instancia vieja, dentro de un plazo de 60 s.
+ * - Cada espera dura ≤ MAX_WAIT_MS (25 s). Con una instancia gestionada `index.ts` contesta la espera
+ *   con `respond` y no la deja como trabajo admitido, así que una recarga no la espera: `close()` (en
+ *   `stop`/`onDispose`) la suelta con `{ call: null }`. Sin instancia gestionada sí es trabajo
+ *   admitido y OpenClaw la deja acabar antes de desmontar la instancia vieja (plazo de 60 s).
  */
 
 import { randomUUID } from "node:crypto";
-import { ALL_NAMES } from "./families.js";
+import { ALL_NAMES, FAMILIES } from "./families.js";
 
 export const MAX_WAIT_MS = 25_000;
 export const OFFLINE_AFTER_MS = 60_000;
@@ -38,6 +43,9 @@ export const MAX_WAITERS = 4;
 const MIN_TIMEOUT_S = 1;
 const MAX_TIMEOUT_S = 60;
 const CODE = /^[a-z_]{1,64}$/;
+/** The key of every Fogar conversation, household or private: `agent:<agent>:fogar-<id>`
+ * (`session_key_for` in fogar-gateway's `services/conversations.py`). OpenClaw lowercases keys. */
+const FOGAR_KEY = /^agent:[^:]+:fogar-/i;
 
 /** Nivel efectivo de una herramienta (ya con el suelo del gateway). `unknown`: llegó un valor
  * que no es ninguno de los cuatro. Sin `level` (gateway ≤ 5.3) la herramienta se ofrece como antes. */
@@ -90,6 +98,85 @@ interface Waiter {
 }
 
 const KNOWN = new Set(ALL_NAMES);
+
+// A device's input schema becomes the tool's `parameters` in OpenClaw, which normalizes it for every
+// turn and validates the agent's arguments with it, in its own process. Only keywords whose cost is
+// small and linear are allowed: no `$ref`, no regular expressions, no pairwise `uniqueItems`, no
+// nested combinators, with caps on what each node checks. A tool whose schema uses anything else is
+// not offered (the rest of the catalog is). This is the gateway's own list (`_schema_ok` in
+// fogar-gateway's `services/tools/catalog.py`), so both accept the same schemas. The tools the gateway
+// makes itself (`ha`, `reminders`: families no device may declare) are not checked, as in the gateway.
+export const MAX_SCHEMA_BYTES = 16 * 1024;
+const MAX_SCHEMA_DEPTH = 6;
+const MAX_NODE_ITEMS = 32; // properties, required, enum and prefixItems of one node
+const MAX_ANY_OF = 4;
+const GATEWAY_MADE: ReadonlySet<string> = new Set<string>([...FAMILIES.ha, ...FAMILIES.reminders]);
+const ANNOTATIONS = [
+  ...["description", "title", "default", "examples", "$schema", "$comment", "format", "deprecated"],
+  ...["readOnly", "writeOnly"],
+];
+const SCALAR: ReadonlySet<string> = new Set([
+  ...["type", "enum", "const", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"],
+  ...["minLength", "maxLength", "minItems", "maxItems", "minProperties", "maxProperties"],
+  ...ANNOTATIONS,
+]);
+const KEYWORDS: ReadonlySet<string> = new Set([
+  ...SCALAR,
+  ...["properties", "required", "additionalProperties", "items", "prefixItems", "anyOf", "propertyNames"],
+]);
+const CHILD = ["items", "additionalProperties"]; // each matches any number of argument values
+
+const isScalar = (v: unknown) => v === null || ["string", "number", "boolean"].includes(typeof v);
+
+/** `repeated`: under `items`/`additionalProperties`, where a node checks many values; `leaf`: inside
+ * `anyOf` or `propertyNames`, where only `SCALAR` keywords are allowed. */
+function schemaOk(node: unknown, depth = 0, repeated = false, leaf = false): boolean {
+  if (typeof node === "boolean") return true;
+  if (!isObject(node) || depth >= MAX_SCHEMA_DEPTH) return false;
+  const keys = Object.keys(node);
+  const allowed = leaf ? SCALAR : KEYWORDS;
+  if (!keys.every((k) => allowed.has(k))) return false;
+  // A key present with any value (even null) is checked as given, as in the gateway.
+  const own = (k: string, absent: unknown) => (Object.hasOwn(node, k) ? node[k] : absent);
+  const properties = own("properties", {});
+  const lists = ["required", "enum", "prefixItems"].map((k) => own(k, []));
+  if (!isObject(properties) || !lists.every(Array.isArray)) return false;
+  const [, values, prefixItems] = lists as unknown[][];
+  if ([Object.keys(properties), ...lists].some((l) => (l as unknown[]).length > MAX_NODE_ITEMS)) return false;
+  if (!values!.every(isScalar) || (Object.hasOwn(node, "const") && !isScalar(node.const))) return false;
+  const subs = [...Object.values(properties), ...prefixItems!];
+  if (!subs.every((v) => schemaOk(v, depth + 1, repeated))) return false;
+  if (!CHILD.every((k) => !Object.hasOwn(node, k) || schemaOk(node[k], depth + 1, true))) return false;
+  if (Object.hasOwn(node, "propertyNames") && !schemaOk(node.propertyNames, depth + 1, true, true)) {
+    return false;
+  }
+  if (Object.hasOwn(node, "anyOf")) {
+    const branches = node.anyOf;
+    if (
+      repeated ||
+      !keys.every((k) => k === "anyOf" || SCALAR.has(k)) || // only beside a value's keywords (nullable)
+      !Array.isArray(branches) ||
+      branches.length < 1 ||
+      branches.length > MAX_ANY_OF
+    ) {
+      return false;
+    }
+    return branches.every((b) => schemaOk(b, depth + 1, repeated, true));
+  }
+  return true;
+}
+
+/** Whether `tool` may be offered as far as its schema goes (see `schemaOk`). */
+function offerable(tool: CatalogTool): boolean {
+  if (GATEWAY_MADE.has(tool.name)) return true;
+  if (tool.inputSchema.type !== "object") return false; // the gateway's `not_object`
+  try {
+    if (Buffer.byteLength(JSON.stringify(tool.inputSchema), "utf8") > MAX_SCHEMA_BYTES) return false;
+  } catch {
+    return false;
+  }
+  return schemaOk(tool.inputSchema);
+}
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -168,7 +255,8 @@ export class FogarState {
     for (const raw of params.tools) {
       const tool = parseTool(raw);
       if (!tool) return false;
-      if (KNOWN.has(tool.name)) tools.push(tool); // uno que no conocemos no se puede ofrecer
+      // One we do not know cannot be offered; nor one whose schema is not simple (`offerable`).
+      if (KNOWN.has(tool.name) && offerable(tool)) tools.push(tool);
     }
     const audiences = new Map<string, string>();
     for (const [key, value] of entries) {
@@ -193,15 +281,18 @@ export class FogarState {
       typeof waitMs === "number" && Number.isFinite(waitMs)
         ? Math.min(Math.max(waitMs, 0), MAX_WAIT_MS)
         : MAX_WAIT_MS;
-    this.notePoll();
     const reply = (call: QueuedCall | null) =>
       catalogAware && !this.hasCatalog ? { call, needCatalog: true as const } : { call };
+    // A request already cut off (its connection closed before it got here) takes nothing from the
+    // queue nor spends the catalog ask, and does not count as a sign of life: its answer would reach
+    // no one.
+    if (signal?.aborted) return Promise.resolve(reply(null));
+    this.notePoll();
     const next = this.queue.shift();
     if (next) return Promise.resolve(reply(next));
-    // Una petición ya cortada no gasta el aviso: su respuesta no llegaría a nadie.
-    const askNow = catalogAware && !this.hasCatalog && !this.askedCatalog && !signal?.aborted;
+    const askNow = catalogAware && !this.hasCatalog && !this.askedCatalog;
     if (askNow) this.askedCatalog = true;
-    if (askNow || wait === 0 || signal?.aborted || this.waiters.length >= MAX_WAITERS) {
+    if (askNow || wait === 0 || this.waiters.length >= MAX_WAITERS) {
       return Promise.resolve(reply(null));
     }
 
@@ -270,6 +361,17 @@ export class FogarState {
     });
   }
 
+  /** Whether `sessionKey` is Fogar's household conversation, for the `sessions_*` block in `index.ts`:
+   * by the audience the gateway announced (even if it is gone now), or else by the key's shape
+   * (`FOGAR_KEY`): a Fogar conversation not announced (cold start, older than the gateway's window, no
+   * gateway) counts as the household's. A person's private one (`person:<id>`) never does, nor any key
+   * that is not Fogar's. */
+  isHousehold(sessionKey: string | undefined): boolean {
+    if (!sessionKey) return false;
+    const audience = this.audiences.get(sessionKey);
+    return audience === undefined ? FOGAR_KEY.test(sessionKey) : !audience.startsWith("person:");
+  }
+
   /** The tool `name` as offered to `sessionKey` right now, or undefined (`before_tool_call`). */
   toolFor(sessionKey: string | undefined, name: string): CatalogTool | undefined {
     return this.toolsFor(sessionKey).find((t) => t.name === name);
@@ -317,7 +419,9 @@ export class FogarState {
       signal?.addEventListener("abort", onAbort, { once: true });
       this.pending.set(call.callId, { call, settle, timer });
 
-      const waiter = this.waiters[0];
+      // The newest wait: an older one may be left from a connection that dropped without its
+      // signal aborting (a host without `client.connectionSignal`: see `fogar.nextCall` in index.ts).
+      const waiter = this.waiters.at(-1);
       if (waiter) {
         waiter.deliver(call);
       } else {
@@ -332,7 +436,7 @@ export class FogarState {
     return this.queue.length;
   }
 
-  /** Cierre del plugin: suelta esperas y cierra toda llamada con `fogar_unavailable`. */
+  /** Cierre del plugin: suelta esperas y cierra toda llamada (`failAll`). */
   close(): void {
     clearTimeout(this.offlineTimer);
     for (const w of [...this.waiters]) w.deliver(null);
@@ -360,9 +464,13 @@ export class FogarState {
     this.queue = [];
   }
 
+  /** Only what never left the queue certainly did not happen (`fogar_unavailable`). A call already
+   * handed to the gateway may still run there: it ends as `timeout`, as it would have later, so the
+   * agent is not told it failed. */
   private failAll() {
+    const queued = new Set(this.queue);
     for (const entry of [...this.pending.values()]) {
-      entry.settle({ ok: false, error: "fogar_unavailable" });
+      entry.settle({ ok: false, error: queued.has(entry.call) ? "fogar_unavailable" : "timeout" });
     }
     this.queue = [];
   }

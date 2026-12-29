@@ -247,9 +247,9 @@ describe("FogarState", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(extraDone).toBe(true);
     expect(await extra).toEqual({ call: null });
-    // las que esperan siguen recibiendo llamadas
+    // las que esperan siguen recibiendo llamadas (la más reciente primero)
     const pending = state.call(req(), 20);
-    const { call } = await open[0];
+    const { call } = await open[MAX_WAITERS - 1];
     expect(call?.tool).toBe("tv_state");
     state.result({ callId: call!.callId, ok: true, result: 1 });
     expect(await pending).toEqual({ ok: true, result: 1 });
@@ -368,7 +368,7 @@ describe("FogarState", () => {
       void openPoll(state);
       const closed = state.check(req("ha_act"));
       state.close();
-      expect(await closed).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect(await closed).toEqual({ ok: false, error: "timeout" }); // delivered: blocks all the same
       const ac = new AbortController();
       void state.nextCall(MAX_WAIT_MS);
       const aborted = state.check(req("ha_act"), ac.signal);
@@ -428,6 +428,58 @@ describe("FogarState", () => {
     expect(state.toolsFor("agent:main:fogar-home")).toHaveLength(2);
   });
 
+  it("two polls on one connection that closes: lost at once, the queue drains, no listener left", async () => {
+    state.setCatalog(catalog);
+    const conn = new AbortController();
+    const add = vi.spyOn(conn.signal, "addEventListener");
+    const remove = vi.spyOn(conn.signal, "removeEventListener");
+    const a = openPoll(state, conn.signal);
+    const b = openPoll(state, conn.signal);
+    conn.abort();
+    expect(await a).toEqual({ call: null });
+    expect(await b).toEqual({ call: null });
+    expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);
+    expect(await state.call(req(), 20)).toEqual({ ok: false, error: "fogar_unavailable" });
+    expect(add).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledTimes(2);
+  });
+
+  it("many polls on one long-lived connection leave no listener behind", async () => {
+    const conn = new AbortController();
+    let live = 0;
+    const add = conn.signal.addEventListener.bind(conn.signal);
+    const remove = conn.signal.removeEventListener.bind(conn.signal);
+    conn.signal.addEventListener = ((...a: Parameters<typeof add>) => (live++, add(...a))) as typeof add;
+    conn.signal.removeEventListener = ((...a: Parameters<typeof remove>) => (live--, remove(...a))) as typeof remove;
+    for (let i = 0; i < 100; i++) {
+      const second = state.nextCall(MAX_WAIT_MS, conn.signal); // ends by its own timer
+      const first = state.nextCall(1000, conn.signal); // the newest: ends with a call
+      const done = state.call(req(), 20);
+      const { call } = await first;
+      expect(state.result({ callId: call!.callId, ok: true })).toBe("ok");
+      await done;
+      await vi.advanceTimersByTimeAsync(MAX_WAIT_MS);
+      expect(await second).toEqual({ call: null });
+    }
+    expect(live).toBe(0);
+  });
+
+  it("a poll whose connection is already closed: no wait, no queued call taken, no liveness", async () => {
+    state.setCatalog(catalog);
+    await state.nextCall(0); // the gateway was here: a call gets queued
+    const pending = state.call(req(), 60);
+    expect(state.queued()).toBe(1);
+    const conn = new AbortController();
+    conn.abort();
+    await vi.advanceTimersByTimeAsync(OFFLINE_AFTER_MS - 1000);
+    expect(await state.nextCall(MAX_WAIT_MS, conn.signal)).toEqual({ call: null });
+    expect(state.queued()).toBe(1); // the call stays for a live poll
+    // and the dead request did not count as a poll: offline at 60 s from the last real one
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(state.toolsFor("agent:main:fogar-home")).toEqual([]);
+    expect(await pending).toEqual({ ok: false, error: "fogar_unavailable" });
+  });
+
   it("one dropped poll is not a loss while the other is open", async () => {
     state.setCatalog(catalog);
     const a = new AbortController();
@@ -460,13 +512,13 @@ describe("FogarState", () => {
     expect(state.result({ callId: id, ok: true, result: 1 })).toBe("unknown");
   });
 
-  it("two open polls get two calls, in order", async () => {
+  it("two open polls get two calls, the newest poll first", async () => {
     const first = openPoll(state);
     const second = openPoll(state);
     void state.call(req("tv_state"), 20);
     void state.call(req("tv_toast"), 20);
-    expect((await first).call?.tool).toBe("tv_state");
-    expect((await second).call?.tool).toBe("tv_toast");
+    expect((await second).call?.tool).toBe("tv_state");
+    expect((await first).call?.tool).toBe("tv_toast");
     expect(state.queued()).toBe(0);
   });
 
@@ -568,7 +620,7 @@ describe("FogarState", () => {
       const { call } = await poll;
       state.close();
       state.close();
-      expect(await pending).toEqual({ ok: false, error: "fogar_unavailable" });
+      expect(await pending).toEqual({ ok: false, error: "timeout" }); // delivered: maybe done
       expect(state.result({ callId: call!.callId, ok: true })).toBe("unknown");
     });
   });

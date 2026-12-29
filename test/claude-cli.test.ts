@@ -12,10 +12,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { AUTOMATIONS_BLOCK_REASON, registerFogar } from "../src/index.js";
+import { AUTOMATIONS_BLOCK_REASON, SESSIONS_BLOCK_REASON, registerFogar } from "../src/index.js";
 import type { FogarState } from "../src/state.js";
 
 const home = "agent:main:fogar-home";
+const ana = "agent:main:fogar-ana";
 const GW = "a".repeat(64);
 type Rpc = { result: { isError?: boolean; content: { text: string }[] } };
 
@@ -64,7 +65,7 @@ describe("automations through OpenClaw's loopback MCP server", () => {
           visibility: "household",
         },
       ],
-      audiences: { [home]: "household" },
+      audiences: { [home]: "household", [ana]: "person:ana" },
     });
     void state.nextCall(0);
     hooks.initializeGlobalHookRunner({ hooks: [], typedHooks, plugins: [] } as never);
@@ -94,11 +95,17 @@ describe("automations through OpenClaw's loopback MCP server", () => {
     }
   });
 
-  it("list, run and remove go through; add does too outside Fogar's conversations", async () => {
+  it("list, run and remove go through in a private conversation; add does too outside Fogar's conversations", async () => {
     const ran = { ran: 1, isError: false, text: "ran" };
-    expect(await call("automations", "list")).toEqual(ran);
-    expect(await call("automations", "run")).toEqual(ran);
-    expect(await call("automations", "remove")).toEqual(ran);
+    expect(await call("automations", "list", ana)).toEqual(ran);
+    expect(await call("automations", "run", ana)).toEqual(ran);
+    expect(await call("automations", "remove", ana)).toEqual(ran);
     expect(await call("automations", "add", "agent:main:other")).toEqual(ran);
+  });
+
+  it("in the household conversation nothing of automations runs (only Fogar's tools and the web there)", async () => {
+    for (const action of ["list", "run", "remove"]) {
+      expect(await call("automations", action)).toEqual({ ran: 0, isError: true, text: SESSIONS_BLOCK_REASON });
+    }
   });
 });
